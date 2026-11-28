@@ -36,5 +36,10 @@ final class LegalNoticesTests: XCTestCase {
         XCTAssertTrue(thirdPartyText.contains("duck-ble"))
         XCTAssertTrue(thirdPartyText.contains("duck-ipc-proto"))
         XCTAssertTrue(thirdPartyText.contains("curve25519-dalek"))
+
+        let modelsText = try XCTUnwrap(LegalDocument.microduck3DModelsLicense.loadText(in: appBundle))
+        XCTAssertTrue(modelsText.contains("Pollen Robotics"))
+        XCTAssertTrue(modelsText.contains("CC BY-NC-SA 4.0"))
+        XCTAssertTrue(modelsText.contains("MicroduckReal.scn"))
     }
 }

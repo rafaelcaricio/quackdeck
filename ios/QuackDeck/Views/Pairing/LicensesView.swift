@@ -3,6 +3,7 @@ import SwiftUI
 enum LegalDocument: String, CaseIterable, Identifiable {
     case apacheLicense
     case notice
+    case microduck3DModelsLicense
     case webrtcLicense
     case thirdPartyNotices
 
@@ -12,6 +13,7 @@ enum LegalDocument: String, CaseIterable, Identifiable {
         switch self {
         case .apacheLicense: return "Apache License 2.0"
         case .notice: return "Pollen Robotics & Trademark Notice"
+        case .microduck3DModelsLicense: return "Microduck 3D Models (CC BY-NC-SA 4.0)"
         case .webrtcLicense: return "WebRTC License (BSD 3-Clause)"
         case .thirdPartyNotices: return "Third-Party Notices"
         }
@@ -21,6 +23,7 @@ enum LegalDocument: String, CaseIterable, Identifiable {
         switch self {
         case .apacheLicense: return "QuackDeck & Pollen Robotics Microduck crates"
         case .notice: return "Copyright, attribution, and non-affiliation notice"
+        case .microduck3DModelsLicense: return "Pollen Robotics CAD/STL 3D scene license & adaptations"
         case .webrtcLicense: return "stasel/WebRTC and Google WebRTC"
         case .thirdPartyNotices: return "Complete third-party Rust and iOS notices"
         }
@@ -30,6 +33,7 @@ enum LegalDocument: String, CaseIterable, Identifiable {
         switch self {
         case .apacheLicense: return "LICENSE"
         case .notice: return "NOTICE"
+        case .microduck3DModelsLicense: return "Microduck-3D-Models-CC-BY-NC-SA-4.0"
         case .webrtcLicense: return "WebRTC-BSD-3-Clause"
         case .thirdPartyNotices: return "THIRD_PARTY_NOTICES"
         }
@@ -39,7 +43,7 @@ enum LegalDocument: String, CaseIterable, Identifiable {
         switch self {
         case .apacheLicense, .notice: return nil
         case .webrtcLicense: return "txt"
-        case .thirdPartyNotices: return "md"
+        case .microduck3DModelsLicense, .thirdPartyNotices: return "md"
         }
     }
 

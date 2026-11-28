@@ -33,7 +33,8 @@ struct DemoVideoView: View {
         let dist = max(0.32, min(1.8, appState.telemetry.nearestTofMeters ?? 0.75))
 
         let isMoving = abs(appState.stickForward) > 0.02 ||
-            abs(appState.stickStrafeLeft) > 0.02 ||
+            abs(appState.stickTurnLeft) > 0.02 ||
+            abs(appState.strafeLeft) > 0.02 ||
             abs(appState.turnYawLeft) > 0.02
         let bob = isMoving ? sin(time * 9.0) * 3.5 : sin(time * 1.8) * 1.0
 

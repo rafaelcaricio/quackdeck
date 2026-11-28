@@ -8,6 +8,88 @@ enum ThermalAlertLevel: Equatable, Sendable {
     case hot
 }
 
+enum VetbookSubtab: String, CaseIterable, Hashable {
+    case xray
+    case life
+    case trophies
+    case log
+
+    var title: String {
+        switch self {
+        case .xray: return "X-RAY"
+        case .life: return "LIFE"
+        case .trophies: return "TROPHIES"
+        case .log: return "LOG"
+        }
+    }
+}
+
+struct VetbookDuckOption: Identifiable, Equatable {
+    let robotId: String
+    let name: String
+    let isActive: Bool
+    var id: String { robotId }
+}
+
+struct ActiveVetbookContext: Equatable {
+    let robotId: String?
+    let duckName: String
+    let book: Vetbook?
+    let fetchedAt: Date?
+    let isLive: Bool
+    let isDemo: Bool
+    let isUnsupported: Bool
+    let pendingNotes: [PendingVetbookNote]
+    let sessionBaseline: Vetbook?
+    let sessionStartedAt: Date?
+}
+
+enum VetbookNoteOutcome: Equatable, Sendable {
+    case sent(String)
+    case queuedOffline(String)
+    case uncertain(String)
+    case refused(String)
+    case failed(String)
+
+    var message: String {
+        switch self {
+        case .sent(let msg),
+             .queuedOffline(let msg),
+             .uncertain(let msg),
+             .refused(let msg),
+             .failed(let msg):
+            return msg
+        }
+    }
+
+    var shouldClearDraft: Bool {
+        switch self {
+        case .sent, .queuedOffline: return true
+        case .uncertain, .refused, .failed: return false
+        }
+    }
+
+    var isPositive: Bool {
+        switch self {
+        case .sent, .queuedOffline: return true
+        case .uncertain, .refused, .failed: return false
+        }
+    }
+}
+
+private struct VetbookSessionBaselineEntry: Equatable {
+    let sessionIdentity: ObjectIdentifier
+    let book: Vetbook
+    let startedAt: Date
+}
+
+struct RemovedPendingVetbookNote: Equatable {
+    let robotId: String
+    let duckName: String
+    let note: PendingVetbookNote
+    let index: Int
+}
+
 struct BoundCockpitConfirmation: Equatable {
     let id: UUID
     let sessionGeneration: UInt64
@@ -26,6 +108,7 @@ final class AppState {
 
     let bleManager = BleManager()
     private let vault: RobotVault
+    private let vetbookCacheStore: VetbookCacheStore
     @ObservationIgnored private let defaults: UserDefaults
 
     private(set) var pairedDucks: [PairedDuck] = []
@@ -38,6 +121,26 @@ final class AppState {
 
     var isDucksSheetPresented: Bool = false
     var activeAlertMessage: String?
+
+    // Vet Book state & offline cache
+    var selectedVetbookRobotId: String?
+    var selectedVetbookSubtab: VetbookSubtab = .xray
+    var selectedXRayJointId: UInt8 = 23
+    var vetbookNoteDraftsByRobotId: [String: String] = [:]
+    var isLandscapeVetbookPresented: Bool = false
+    var pendingPortraitTabRequest: PortraitTab?
+    var pendingOpenDucksAfterVetbookDismiss: Bool = false
+    private(set) var cachedVetbooksByRobotId: [String: CachedVetbook] = [:]
+    private var vetbookSessionBaselineByRobotId: [String: VetbookSessionBaselineEntry] = [:]
+    private(set) var isRefreshingVetbook: Bool = false
+    private(set) var isFlushingVetbookNotes: Bool = false
+    private(set) var sendingPendingNoteId: UUID? = nil
+    private(set) var lastRemovedPendingNote: RemovedPendingVetbookNote? = nil
+    private(set) var pendingNotesSyncError: String?
+    @ObservationIgnored private var vetbookVisible: Bool = false
+    @ObservationIgnored private var flushFailureCountByRobotId: [String: Int] = [:]
+    @ObservationIgnored private var nextFlushAllowedAtByRobotId: [String: Date] = [:]
+    @ObservationIgnored private var isFlushHaltedRefusalByRobotId: [String: Bool] = [:]
 
     var isTofOverlayEnabled: Bool {
         didSet {
@@ -90,9 +193,18 @@ final class AppState {
 
     // Continuous drive state kept at app level for instant scenePhase & navigation zeroing
     private(set) var stickForward: Double = 0
-    private(set) var stickStrafeLeft: Double = 0
+    private(set) var stickTurnLeft: Double = 0
+    private(set) var strafeLeft: Double = 0
     private(set) var turnYawLeft: Double = 0
     private(set) var inputResetGeneration: UInt64 = 0
+
+    var combinedYawNormalized: Double {
+        max(-1, min(1, stickTurnLeft + turnYawLeft))
+    }
+
+    var hasActiveDriveInput: Bool {
+        stickForward != 0 || stickTurnLeft != 0 || strafeLeft != 0 || turnYawLeft != 0
+    }
 
     // Internal transition & timer tracking
     @ObservationIgnored private var lastObservedPolicy: String?
@@ -118,9 +230,14 @@ final class AppState {
     @ObservationIgnored private var retryAttemptGeneration: UInt64 = 0
     @ObservationIgnored private var volumeRequestSeq: UInt64 = 0
 
-    init(vault: RobotVault = .shared, defaults: UserDefaults = .standard) {
+    init(
+        vault: RobotVault = .shared,
+        defaults: UserDefaults = .standard,
+        vetbookCacheStore: VetbookCacheStore = .shared
+    ) {
         self.vault = vault
         self.defaults = defaults
+        self.vetbookCacheStore = vetbookCacheStore
         if defaults.object(forKey: Self.tofOverlayEnabledKey) != nil {
             self.isTofOverlayEnabled = defaults.bool(forKey: Self.tofOverlayEnabledKey)
         } else {
@@ -133,6 +250,7 @@ final class AppState {
         } else {
             self.tofOverlayOpacity = Self.defaultTofOverlayOpacity
         }
+        self.cachedVetbooksByRobotId = vetbookCacheStore.loadAll()
         reloadPairedDucks()
     }
 
@@ -624,8 +742,10 @@ final class AppState {
         }
         demo.connect()
         self.demoSession = demo
+        self.selectedVetbookRobotId = demo.currentRobotId
         self.isDucksSheetPresented = false
         self.reconcileCockpitState()
+        demo.setVetbookVisible(vetbookVisible)
         QuackHaptics.success()
     }
 
@@ -716,12 +836,19 @@ final class AppState {
 
         resetCockpitLatches()
         lastConnectedDuck = duck
+        selectedVetbookRobotId = duck.robotId
+        vetbookSessionBaselineByRobotId.removeValue(forKey: duck.robotId)
+        flushFailureCountByRobotId.removeValue(forKey: duck.robotId)
+        nextFlushAllowedAtByRobotId.removeValue(forKey: duck.robotId)
+        isFlushHaltedRefusalByRobotId.removeValue(forKey: duck.robotId)
+        pendingNotesSyncError = nil
 
         let session = LiveRobotSession(bleManager: bleManager, vault: vault)
         session.onStateUpdated = { [weak self, weak session] in
             guard let self, self.liveSession === session else { return }
             self.reconcileCockpitState()
         }
+        session.setVetbookVisible(vetbookVisible)
         liveSession = session
 
         await session.connectToPairedDuck(duck, pskHex: pskHex)
@@ -751,6 +878,11 @@ final class AppState {
         }
 
         resetCockpitLatches()
+        vetbookSessionBaselineByRobotId.removeValue(forKey: parsed.robotId)
+        flushFailureCountByRobotId.removeValue(forKey: parsed.robotId)
+        nextFlushAllowedAtByRobotId.removeValue(forKey: parsed.robotId)
+        isFlushHaltedRefusalByRobotId.removeValue(forKey: parsed.robotId)
+        pendingNotesSyncError = nil
 
         let existing = vault.pairedDuck(for: parsed.robotId)
         let discoveredName = bleManager.discoveredDucks.first(where: { $0.id == peripheralId })?.name
@@ -861,6 +993,12 @@ final class AppState {
             }
         }
         try vault.remove(robotId: duck.robotId)
+        vetbookCacheStore.delete(robotId: duck.robotId)
+        cachedVetbooksByRobotId.removeValue(forKey: duck.robotId)
+        vetbookSessionBaselineByRobotId.removeValue(forKey: duck.robotId)
+        if selectedVetbookRobotId == duck.robotId {
+            selectedVetbookRobotId = nil
+        }
         reloadPairedDucks()
     }
 
@@ -915,7 +1053,7 @@ final class AppState {
             vault.updatePreferences(robotId: robotId, preferences: DuckPreferences(maxLinearSpeed: clamped))
             reloadPairedDucks()
         }
-        if robotId == currentRobotId && (stickForward != 0 || stickStrafeLeft != 0) {
+        if robotId == currentRobotId && (stickForward != 0 || strafeLeft != 0) {
             pushCombinedMove()
         }
     }
@@ -962,19 +1100,526 @@ final class AppState {
         activeSession?.setSensorsVisible(visible)
     }
 
-    /// Updates virtual drive thumbstick in normalized `[-1, 1]` axes:
-    /// `forward > 0` moves forward (`+vx`), `strafeLeft > 0` strafes left (`+vy`).
-    func updateDriveStick(forward: Double, strafeLeft: Double) {
+    // MARK: - Vet Book Management
+
+    /// Cockpit HUD & tab bar alert reflects only the actively connected duck.
+    var activeDuckHasHardwareTrips: Bool {
+        guard let session = activeSession,
+              session.phase.isConnected || session.phase == .configuringWifi,
+              let robotId = session.currentRobotId else {
+            return false
+        }
+        guard let book = session.telemetry.vetbook ?? (!session.isDemoMode ? cachedVetbooksByRobotId[robotId]?.book : nil) else {
+            return false
+        }
+        return VetbookAnalytics.totalTrips(in: book) > 0
+    }
+
+    func vetbookNoteDraft(for robotId: String?) -> String {
+        let key = robotId ?? "__none__"
+        return vetbookNoteDraftsByRobotId[key] ?? ""
+    }
+
+    func setVetbookNoteDraft(_ text: String, for robotId: String?) {
+        let key = robotId ?? "__none__"
+        vetbookNoteDraftsByRobotId[key] = text
+    }
+
+    func clearVetbookNoteDraftIfUnchanged(_ submittedText: String, for robotId: String?) {
+        let key = robotId ?? "__none__"
+        if vetbookNoteDraftsByRobotId[key] == submittedText {
+            vetbookNoteDraftsByRobotId[key] = ""
+        }
+    }
+
+    var vetbookDuckOptions: [VetbookDuckOption] {
+        var options: [VetbookDuckOption] = []
+        var seen = Set<String>()
+
+        if isDemoMode, let demoId = currentRobotId {
+            options.append(VetbookDuckOption(robotId: demoId, name: currentDuckName, isActive: true))
+            seen.insert(demoId)
+        } else if let activeId = currentRobotId {
+            options.append(VetbookDuckOption(robotId: activeId, name: currentDuckName, isActive: true))
+            seen.insert(activeId)
+        }
+
+        for duck in pairedDucks where !seen.contains(duck.robotId) {
+            options.append(VetbookDuckOption(robotId: duck.robotId, name: duck.name, isActive: false))
+            seen.insert(duck.robotId)
+        }
+
+        for cached in cachedVetbooksByRobotId.values.sorted(by: { $0.fetchedAt > $1.fetchedAt }) where !seen.contains(cached.robotId) {
+            options.append(VetbookDuckOption(robotId: cached.robotId, name: cached.duckName, isActive: false))
+            seen.insert(cached.robotId)
+        }
+
+        return options
+    }
+
+    var effectiveVetbookRobotId: String? {
+        if let selected = selectedVetbookRobotId {
+            if isDemoMode && selected == currentRobotId {
+                return selected
+            }
+            if selected == currentRobotId
+                || pairedDucks.contains(where: { $0.robotId == selected })
+                || cachedVetbooksByRobotId[selected] != nil {
+                return selected
+            }
+        }
+        if isDemoMode {
+            return currentRobotId
+        }
+        return currentRobotId
+            ?? lastConnectedDuck?.robotId
+            ?? pairedDucks.first?.robotId
+            ?? cachedVetbooksByRobotId.values.max(by: { $0.fetchedAt < $1.fetchedAt })?.robotId
+    }
+
+    var activeVetbookContext: ActiveVetbookContext {
+        guard let robotId = effectiveVetbookRobotId else {
+            return ActiveVetbookContext(
+                robotId: nil,
+                duckName: "No Duck",
+                book: nil,
+                fetchedAt: nil,
+                isLive: false,
+                isDemo: false,
+                isUnsupported: false,
+                pendingNotes: [],
+                sessionBaseline: nil,
+                sessionStartedAt: nil
+            )
+        }
+
+        let isTargetsActiveSession = (currentRobotId == robotId)
+        let activeIdentity = activeSession.map { ObjectIdentifier($0 as AnyObject) }
+        let rawBaseline = vetbookSessionBaselineByRobotId[robotId]
+        let matchingBaseline: VetbookSessionBaselineEntry? = {
+            guard isTargetsActiveSession, let activeIdentity, let rawBaseline,
+                  rawBaseline.sessionIdentity == activeIdentity else {
+                return nil
+            }
+            return rawBaseline
+        }()
+
+        if isDemoMode && isTargetsActiveSession {
+            return ActiveVetbookContext(
+                robotId: robotId,
+                duckName: currentDuckName,
+                book: telemetry.vetbook,
+                fetchedAt: telemetry.vetbookFetchedAt,
+                isLive: phase.isConnected,
+                isDemo: true,
+                isUnsupported: false,
+                pendingNotes: [],
+                sessionBaseline: matchingBaseline?.book,
+                sessionStartedAt: matchingBaseline?.startedAt
+            )
+        }
+
+        let cached = cachedVetbooksByRobotId[robotId]
+        let paired = pairedDucks.first(where: { $0.robotId == robotId })
+        let name = isTargetsActiveSession
+            ? currentDuckName
+            : (paired?.name ?? cached?.duckName ?? robotId)
+
+        let liveBook = isTargetsActiveSession ? telemetry.vetbook : nil
+        let book = liveBook ?? cached?.book
+        let fetchedAt = (isTargetsActiveSession ? telemetry.vetbookFetchedAt : nil) ?? cached?.fetchedAt
+        let isLive = isTargetsActiveSession && (phase.isConnected || phase == .configuringWifi) && telemetry.vetbook != nil
+        let isUnsupported = isTargetsActiveSession && telemetry.vetbookUnsupported && book == nil
+
+        return ActiveVetbookContext(
+            robotId: robotId,
+            duckName: name,
+            book: book,
+            fetchedAt: fetchedAt,
+            isLive: isLive,
+            isDemo: false,
+            isUnsupported: isUnsupported,
+            pendingNotes: cached?.pendingNotes ?? [],
+            sessionBaseline: matchingBaseline?.book,
+            sessionStartedAt: matchingBaseline?.startedAt
+        )
+    }
+
+    func hasCachedOrLiveVetbook(for robotId: String) -> Bool {
+        if currentRobotId == robotId && telemetry.vetbook != nil {
+            return true
+        }
+        return cachedVetbooksByRobotId[robotId] != nil
+    }
+
+    func setVetbookVisible(_ visible: Bool) {
+        vetbookVisible = visible
+        activeSession?.setVetbookVisible(visible)
+        if visible, !isDemoMode, let robotId = currentRobotId, phase.isConnected || phase == .configuringWifi {
+            Task { @MainActor [weak self] in
+                await self?.flushPendingVetbookNotes(for: robotId, force: false)
+            }
+        }
+    }
+
+    func refreshVetbook() async {
+        guard let session = activeSession else { return }
+        isRefreshingVetbook = true
+        defer { isRefreshingVetbook = false }
+        await session.refreshVetbook()
+        syncVetbookFromActiveSession()
+    }
+
+    func resetVetbookSessionBaseline(for robotId: String) {
+        guard let session = activeSession, session.currentRobotId == robotId else { return }
+        guard let contextBook = session.telemetry.vetbook ?? (!session.isDemoMode ? cachedVetbooksByRobotId[robotId]?.book : nil) else {
+            return
+        }
+        vetbookSessionBaselineByRobotId[robotId] = VetbookSessionBaselineEntry(
+            sessionIdentity: ObjectIdentifier(session as AnyObject),
+            book: contextBook,
+            startedAt: Date()
+        )
+    }
+
+    @discardableResult
+    func addVetbookNote(_ text: String, forRobotId robotId: String?) async -> VetbookNoteOutcome {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failed("Write a note first.")
+        }
+
+        let targetId = robotId ?? effectiveVetbookRobotId
+        let isTargetsActive = (targetId != nil && targetId == currentRobotId)
+
+        if isTargetsActive, let session = activeSession, (phase.isConnected || phase == .configuringWifi) {
+            let preEvents = session.telemetry.vetbook?.events ?? []
+            do {
+                let result = try await session.addVetbookNote(trimmed)
+                syncVetbookFromActiveSession()
+                if result.accepted {
+                    QuackHaptics.success()
+                    return .sent(isDemoMode ? "Stamped to Demo Vet Book" : "Stamped to robot vet book")
+                }
+                QuackHaptics.error()
+                return .refused(result.reason ?? "The robot refused that note.")
+            } catch {
+                if isDemoMode {
+                    QuackHaptics.error()
+                    return .failed(error.localizedDescription)
+                }
+                if session.phase.isConnected || session.phase == .configuringWifi {
+                    await session.refreshVetbook()
+                    syncVetbookFromActiveSession()
+                    let postEvents = session.telemetry.vetbook?.events ?? []
+                    if Vetbook.hasNewMatchingNote(before: preEvents, after: postEvents, text: trimmed) {
+                        QuackHaptics.success()
+                        return .sent("Confirmed in robot vet book")
+                    }
+                }
+                QuackHaptics.warning()
+                return .uncertain("Delivery unconfirmed · Refresh the log before retrying so the note is not stamped twice.")
+            }
+        }
+
+        guard !isDemoMode, let queueRobotId = targetId else {
+            return .failed("Connect to a duck before stamping a note.")
+        }
+
+        let duckName = pairedDucks.first(where: { $0.robotId == queueRobotId })?.name
+            ?? cachedVetbooksByRobotId[queueRobotId]?.duckName
+            ?? queueRobotId
+        let pending = PendingVetbookNote(text: trimmed)
+        do {
+            let updated = try vetbookCacheStore.enqueuePendingNote(
+                robotId: queueRobotId,
+                duckName: duckName,
+                note: pending
+            )
+            cachedVetbooksByRobotId[queueRobotId] = updated
+            QuackHaptics.light()
+            return .queuedOffline("Saved offline · will sync on next connection")
+        } catch {
+            QuackHaptics.error()
+            return .failed("Could not save note offline: \(error.localizedDescription)")
+        }
+    }
+
+    func removePendingVetbookNote(robotId: String, noteId: UUID) {
+        guard sendingPendingNoteId != noteId else { return }
+        let existingCached = cachedVetbooksByRobotId[robotId]
+        let existingIndex = existingCached?.pendingNotes.firstIndex(where: { $0.id == noteId })
+        let existingNote = existingIndex.flatMap { existingCached?.pendingNotes[$0] }
+        let duckName = pairedDucks.first(where: { $0.robotId == robotId })?.name
+            ?? existingCached?.duckName
+            ?? robotId
+
+        do {
+            if let updated = try vetbookCacheStore.removePendingNote(robotId: robotId, noteId: noteId) {
+                cachedVetbooksByRobotId[robotId] = updated
+            }
+            if let existingNote, let existingIndex {
+                lastRemovedPendingNote = RemovedPendingVetbookNote(
+                    robotId: robotId,
+                    duckName: duckName,
+                    note: existingNote,
+                    index: existingIndex
+                )
+            }
+            if cachedVetbooksByRobotId[robotId]?.pendingNotes.isEmpty ?? true {
+                pendingNotesSyncError = nil
+                isFlushHaltedRefusalByRobotId[robotId] = false
+            }
+            QuackHaptics.light()
+        } catch {
+            pendingNotesSyncError = "Could not remove note: \(error.localizedDescription)"
+        }
+    }
+
+    func undoRemovePendingVetbookNote() {
+        guard let removed = lastRemovedPendingNote else { return }
+        do {
+            let updated = try vetbookCacheStore.insertPendingNote(
+                robotId: removed.robotId,
+                duckName: removed.duckName,
+                note: removed.note,
+                at: removed.index
+            )
+            cachedVetbooksByRobotId[removed.robotId] = updated
+            lastRemovedPendingNote = nil
+            QuackHaptics.light()
+        } catch {
+            pendingNotesSyncError = "Could not restore note: \(error.localizedDescription)"
+        }
+    }
+
+    func dismissRemovedPendingNoteUndo() {
+        lastRemovedPendingNote = nil
+    }
+
+    func flushPendingVetbookNotes(for robotId: String, force: Bool = false, onlyNoteId: UUID? = nil) async {
+        guard !isFlushingVetbookNotes,
+              !isDemoMode,
+              let live = liveSession,
+              live.currentRobotId == robotId,
+              (live.phase.isConnected || live.phase == .configuringWifi) else {
+            return
+        }
+        guard !(cachedVetbooksByRobotId[robotId]?.pendingNotes.isEmpty ?? true) else { return }
+
+        if force {
+            flushFailureCountByRobotId[robotId] = 0
+            nextFlushAllowedAtByRobotId[robotId] = nil
+            isFlushHaltedRefusalByRobotId[robotId] = false
+            pendingNotesSyncError = nil
+        } else {
+            if isFlushHaltedRefusalByRobotId[robotId] == true { return }
+            if let nextAllowed = nextFlushAllowedAtByRobotId[robotId], Date() < nextAllowed {
+                return
+            }
+        }
+
+        isFlushingVetbookNotes = true
+        defer {
+            sendingPendingNoteId = nil
+            isFlushingVetbookNotes = false
+        }
+
+        while true {
+            guard live.currentRobotId == robotId,
+                  (live.phase.isConnected || live.phase == .configuringWifi) else {
+                break
+            }
+            let currentQueue = cachedVetbooksByRobotId[robotId]?.pendingNotes ?? []
+            let nextNote: PendingVetbookNote? = {
+                if let onlyNoteId {
+                    return currentQueue.first(where: { $0.id == onlyNoteId })
+                }
+                return currentQueue.first
+            }()
+            guard let note = nextNote else { break }
+
+            if !force && note.deliveryUncertain {
+                isFlushHaltedRefusalByRobotId[robotId] = true
+                pendingNotesSyncError = "Delivery unconfirmed · Check log before retrying or removing."
+                break
+            }
+            if note.deliveryUncertain,
+               let cleared = try? vetbookCacheStore.markPendingNoteUncertain(robotId: robotId, noteId: note.id, uncertain: false) {
+                cachedVetbooksByRobotId[robotId] = cleared
+            }
+
+            let preEvents = live.telemetry.vetbook?.events ?? []
+            sendingPendingNoteId = note.id
+            do {
+                let result = try await live.addVetbookNote(note.text)
+                sendingPendingNoteId = nil
+                if result.accepted {
+                    flushFailureCountByRobotId[robotId] = 0
+                    nextFlushAllowedAtByRobotId[robotId] = nil
+                    isFlushHaltedRefusalByRobotId[robotId] = false
+                    pendingNotesSyncError = nil
+                    do {
+                        if let updated = try vetbookCacheStore.removePendingNote(robotId: robotId, noteId: note.id) {
+                            cachedVetbooksByRobotId[robotId] = updated
+                        }
+                    } catch {
+                        if let marked = try? vetbookCacheStore.markPendingNoteUncertain(robotId: robotId, noteId: note.id, uncertain: true) {
+                            cachedVetbooksByRobotId[robotId] = marked
+                        }
+                        isFlushHaltedRefusalByRobotId[robotId] = true
+                        pendingNotesSyncError = "Synced to robot, but local queue update failed. Check log before retrying."
+                        break
+                    }
+                    if onlyNoteId != nil { break }
+                } else {
+                    isFlushHaltedRefusalByRobotId[robotId] = true
+                    pendingNotesSyncError = "Robot refused queued note: \(result.reason ?? "rejected")"
+                    break
+                }
+            } catch {
+                sendingPendingNoteId = nil
+                if live.phase.isConnected || live.phase == .configuringWifi {
+                    await live.refreshVetbook()
+                    syncVetbookFromActiveSession()
+                    let postEvents = live.telemetry.vetbook?.events ?? []
+                    if Vetbook.hasNewMatchingNote(before: preEvents, after: postEvents, text: note.text) {
+                        if let updated = try? vetbookCacheStore.removePendingNote(robotId: robotId, noteId: note.id) {
+                            cachedVetbooksByRobotId[robotId] = updated
+                        }
+                        flushFailureCountByRobotId[robotId] = 0
+                        nextFlushAllowedAtByRobotId[robotId] = nil
+                        isFlushHaltedRefusalByRobotId[robotId] = false
+                        pendingNotesSyncError = nil
+                        if onlyNoteId != nil { break }
+                        continue
+                    }
+                }
+                if let marked = try? vetbookCacheStore.markPendingNoteUncertain(robotId: robotId, noteId: note.id, uncertain: true) {
+                    cachedVetbooksByRobotId[robotId] = marked
+                }
+                isFlushHaltedRefusalByRobotId[robotId] = true
+                pendingNotesSyncError = "Delivery unconfirmed · Check log before retrying or removing."
+                break
+            }
+        }
+        syncVetbookFromActiveSession()
+    }
+
+    func fetchAccountStatus() async -> AccountStatusResult? {
+        await activeSession?.fetchAccountStatus()
+    }
+
+    func shareVetbookPublic(listed: Bool) async throws -> VetbookShareResult {
+        guard let session = activeSession else {
+            throw BleManagerError.disconnected("Connect to a duck first.")
+        }
+        return try await session.shareVetbook(listed: listed)
+    }
+
+    func canOpenJointInXRay(jointName: String) -> Bool {
+        resolveMotorRecordForXRay(jointName: jointName) != nil
+    }
+
+    func openJointInXRay(jointName: String, isLandscape: Bool) {
+        guard let motor = resolveMotorRecordForXRay(jointName: jointName) else { return }
+        selectedXRayJointId = motor.id
+        if let activeId = currentRobotId {
+            selectedVetbookRobotId = activeId
+        }
+        selectedVetbookSubtab = .xray
+        if isLandscape {
+            stopAllMotion()
+            isLandscapeVetbookPresented = true
+        } else {
+            pendingPortraitTabRequest = .vetBook
+        }
+    }
+
+    private func resolveMotorRecordForXRay(jointName: String) -> VetbookMotorRecord? {
+        guard let session = activeSession,
+              let robotId = session.currentRobotId,
+              let book = session.telemetry.vetbook ?? (!session.isDemoMode ? cachedVetbooksByRobotId[robotId]?.book : nil) else {
+            return nil
+        }
+        if let exact = book.motors.first(where: { $0.joint == jointName }) {
+            return exact
+        }
+        if let ci = book.motors.first(where: { $0.joint.caseInsensitiveCompare(jointName) == .orderedSame }) {
+            return ci
+        }
+        if let idx = MicroduckJoints.defaultNames.firstIndex(where: { $0.caseInsensitiveCompare(jointName) == .orderedSame }),
+           idx < MicroduckJoints.defaultIds.count {
+            return book.motor(forId: MicroduckJoints.defaultIds[idx])
+        }
+        return nil
+    }
+
+    func openVetbookForDuck(_ duck: PairedDuck, isLandscape: Bool) {
+        selectedVetbookRobotId = duck.robotId
+        if isLandscape {
+            stopAllMotion()
+            isLandscapeVetbookPresented = true
+        } else {
+            pendingPortraitTabRequest = .vetBook
+        }
+    }
+
+    private func syncVetbookFromActiveSession() {
+        guard let session = activeSession,
+              let robotId = session.currentRobotId,
+              let book = session.telemetry.vetbook else {
+            return
+        }
+
+        let sessionId = ObjectIdentifier(session as AnyObject)
+        if vetbookSessionBaselineByRobotId[robotId]?.sessionIdentity != sessionId {
+            vetbookSessionBaselineByRobotId[robotId] = VetbookSessionBaselineEntry(
+                sessionIdentity: sessionId,
+                book: book,
+                startedAt: Date()
+            )
+        }
+
+        if !session.isDemoMode {
+            let existing = cachedVetbooksByRobotId[robotId]
+            if existing?.book != book || existing?.duckName != session.currentDuckName {
+                if let updated = try? vetbookCacheStore.saveBook(
+                    book,
+                    robotId: robotId,
+                    duckName: session.currentDuckName,
+                    fetchedAt: session.telemetry.vetbookFetchedAt ?? Date()
+                ) {
+                    cachedVetbooksByRobotId[robotId] = updated
+                }
+            }
+            if (session.phase.isConnected || session.phase == .configuringWifi),
+               !(cachedVetbooksByRobotId[robotId]?.pendingNotes.isEmpty ?? true),
+               !isFlushingVetbookNotes,
+               isFlushHaltedRefusalByRobotId[robotId] != true {
+                let allowedAt = nextFlushAllowedAtByRobotId[robotId] ?? .distantPast
+                if Date() >= allowedAt {
+                    Task { @MainActor [weak self] in
+                        await self?.flushPendingVetbookNotes(for: robotId, force: false)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Updates virtual Walk+Turn thumbstick in normalized `[-1, 1]` axes:
+    /// `forward > 0` walks forward (`+vx`), `turnLeft > 0` turns left (`+vyaw`).
+    func updateDriveStick(forward: Double, turnLeft: Double) {
         if !canDrive || isDrivingInputInhibited {
-            if stickForward != 0 || stickStrafeLeft != 0 {
+            if stickForward != 0 || stickTurnLeft != 0 {
                 stickForward = 0
-                stickStrafeLeft = 0
+                stickTurnLeft = 0
                 pushCombinedMove()
             }
             return
         }
         stickForward = max(-1, min(1, forward))
-        stickStrafeLeft = max(-1, min(1, strafeLeft))
+        stickTurnLeft = max(-1, min(1, turnLeft))
         pushCombinedMove()
     }
 
@@ -988,6 +1633,19 @@ final class AppState {
             return
         }
         turnYawLeft = max(-1, min(1, yawLeft))
+        pushCombinedMove()
+    }
+
+    /// Updates side-walk rocker in normalized `[-1, 1]` (`strafeLeft > 0` side-walks left `+vy`).
+    func updateStrafeRocker(strafeLeft: Double) {
+        if !canDrive || isDrivingInputInhibited {
+            if self.strafeLeft != 0 {
+                self.strafeLeft = 0
+                pushCombinedMove()
+            }
+            return
+        }
+        self.strafeLeft = max(-1, min(1, strafeLeft))
         pushCombinedMove()
     }
 
@@ -1311,7 +1969,8 @@ final class AppState {
     func stopAllMotion() {
         inputResetGeneration &+= 1
         stickForward = 0
-        stickStrafeLeft = 0
+        stickTurnLeft = 0
+        strafeLeft = 0
         turnYawLeft = 0
         activeSession?.setMove(vx: 0, vy: 0, vyaw: 0)
         stopLook()
@@ -1431,12 +2090,14 @@ final class AppState {
         }
 
         if (!Self.canDrive(for: layoutResolved) || stale || isDrivingInputInhibited)
-            && (stickForward != 0 || stickStrafeLeft != 0 || turnYawLeft != 0) {
+            && hasActiveDriveInput {
             stopAllMotion()
         }
         if !Self.canLook(for: layoutResolved) || stale {
             stopLook()
         }
+
+        syncVetbookFromActiveSession()
     }
 
     private func computeCockpitState() -> CockpitState {
@@ -1852,8 +2513,8 @@ final class AppState {
     private func pushCombinedMove() {
         let maxLinear = activeMaxLinearSpeed
         let vx = stickForward * maxLinear
-        let vy = stickStrafeLeft * maxLinear
-        let vyaw = turnYawLeft * LiveRobotSession.maxAngularSpeed
+        let vy = strafeLeft * maxLinear
+        let vyaw = combinedYawNormalized * LiveRobotSession.maxAngularSpeed
         activeSession?.setMove(vx: vx, vy: vy, vyaw: vyaw)
     }
 
@@ -1865,17 +2526,23 @@ final class AppState {
 
     private func stopActiveLiveSessionIfAny() async {
         if let live = liveSession {
+            let liveId = live.currentRobotId
             live.onStateUpdated = nil
             await live.disconnect()
             liveSession = nil
+            if let liveId {
+                vetbookSessionBaselineByRobotId.removeValue(forKey: liveId)
+            }
         }
     }
 
     private func stopDemoModeIfAny() async {
         if let demo = demoSession {
+            let demoId = demo.currentRobotId ?? "demo-duck"
             demo.onStateUpdated = nil
             await demo.disconnect()
             demoSession = nil
+            vetbookSessionBaselineByRobotId.removeValue(forKey: demoId)
         }
     }
 }

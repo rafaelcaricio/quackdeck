@@ -5,6 +5,8 @@ struct ServoLoadGridCard: View {
     let model: ModelResult?
     let motors: MotorThermal?
     var isCompact: Bool = false
+    var canSelectJoint: ((String) -> Bool)? = nil
+    var onSelectJoint: ((String) -> Void)? = nil
 
     private var jointNames: [String] {
         if let names = model?.joint_names, names.count >= 15 {
@@ -35,13 +37,17 @@ struct ServoLoadGridCard: View {
 
             if let motors {
                 HStack(spacing: 8) {
+                    HottestMicroduckZoneBadge(hottestJoint: motors.hottest, tint: thermalColor)
+
                     Text("Hottest: \(formatJointName(motors.hottest))")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(thermalColor)
+                        .lineLimit(1)
                     Spacer()
                     Text(String(format: "Max %.0f °C · Mean %.0f °C", motors.max_c, motors.mean_c))
                         .font(QuackTheme.monoValue(size: 11, weight: .medium))
-                        .foregroundStyle(QuackTheme.creamText.opacity(0.7))
+                        .foregroundStyle(QuackTheme.creamText.opacity(0.75))
+                        .lineLimit(1)
                 }
 
                 if motors.isHot {
@@ -71,7 +77,20 @@ struct ServoLoadGridCard: View {
 
             VStack(spacing: isCompact ? 5 : 7) {
                 ForEach(Array(jointNames.enumerated()), id: \.offset) { idx, name in
-                    jointRow(index: idx, name: name)
+                    let isNavigable = (onSelectJoint != nil) && (canSelectJoint?(name) ?? true)
+                    if isNavigable, let onSelectJoint {
+                        Button {
+                            onSelectJoint(name)
+                        } label: {
+                            jointRow(index: idx, name: name, showsChevron: true)
+                                .frame(minHeight: QuackTheme.minTouchTarget)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.quackRow)
+                        .accessibilityHint("Opens \(formatJointName(name)) in Vet Book X-Ray")
+                    } else {
+                        jointRow(index: idx, name: name, showsChevron: false)
+                    }
                 }
             }
         }
@@ -99,7 +118,7 @@ struct ServoLoadGridCard: View {
         }
     }
 
-    private func jointRow(index: Int, name: String) -> some View {
+    private func jointRow(index: Int, name: String, showsChevron: Bool = false) -> some View {
         let currentMa: Double? = {
             guard let list = robotState?.currents_ma, index < list.count else { return nil }
             return list[index]
@@ -140,6 +159,12 @@ struct ServoLoadGridCard: View {
                     .font(QuackTheme.monoValue(size: isCompact ? 10 : 11, weight: .semibold))
                     .foregroundStyle(currentMa == nil ? QuackTheme.creamText.opacity(0.4) : loadColor)
                     .frame(width: isCompact ? 54 : 62, alignment: .trailing)
+
+                if showsChevron {
+                    Image(systemName: QuackIcon.chevronRight)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(QuackTheme.creamText.opacity(0.32))
+                }
             }
 
             GeometryReader { geo in
@@ -177,5 +202,73 @@ struct ServoLoadGridCard: View {
 
     private func formatJointName(_ raw: String) -> String {
         raw.replacingOccurrences(of: "_", with: " ").capitalized
+    }
+}
+
+private struct HottestMicroduckZoneBadge: View {
+    let hottestJoint: String
+    let tint: Color
+
+    private enum Zone {
+        case head
+        case rightLeg // viewer-left
+        case leftLeg  // viewer-right
+    }
+
+    private var activeZone: Zone {
+        let lower = hottestJoint.lowercased()
+        if lower.hasPrefix("right_") { return .rightLeg }
+        if lower.hasPrefix("left_") { return .leftLeg }
+        return .head
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            let sx = size.width / 30.0
+            let sy = size.height / 34.0
+            let baseStroke = QuackTheme.creamText.opacity(0.35)
+            let baseFill = Color.white.opacity(0.06)
+
+            // Head dome
+            var head = Path()
+            head.addRoundedRect(in: CGRect(x: 7 * sx, y: 2 * sy, width: 16 * sx, height: 10 * sy), cornerSize: CGSize(width: 5 * sx, height: 5 * sy))
+            let headActive = activeZone == .head
+            context.fill(head, with: .color(headActive ? tint.opacity(0.28) : baseFill))
+            context.stroke(head, with: .color(headActive ? tint : baseStroke), lineWidth: headActive ? 1.4 : 1)
+
+            // Wide bill
+            var bill = Path()
+            bill.addRoundedRect(in: CGRect(x: 5 * sx, y: 10.5 * sy, width: 20 * sx, height: 3.5 * sy), cornerSize: CGSize(width: 1.5 * sx, height: 1.5 * sy))
+            context.fill(bill, with: .color(headActive ? tint.opacity(0.32) : baseFill))
+            context.stroke(bill, with: .color(headActive ? tint : baseStroke), lineWidth: headActive ? 1.2 : 0.9)
+
+            // Torso
+            var torso = Path()
+            torso.addRoundedRect(in: CGRect(x: 8.5 * sx, y: 16 * sy, width: 13 * sy, height: 9 * sy), cornerSize: CGSize(width: 4 * sx, height: 4 * sy))
+            context.fill(torso, with: .color(baseFill))
+            context.stroke(torso, with: .color(baseStroke), lineWidth: 1)
+
+            // Right leg (viewer-left)
+            var legR = Path()
+            legR.move(to: CGPoint(x: 11 * sx, y: 24.5 * sy))
+            legR.addLine(to: CGPoint(x: 9.5 * sx, y: 29 * sy))
+            legR.addLine(to: CGPoint(x: 7 * sx, y: 32 * sy))
+            legR.move(to: CGPoint(x: 5 * sx, y: 32 * sy))
+            legR.addLine(to: CGPoint(x: 11 * sx, y: 32 * sy))
+            let rActive = activeZone == .rightLeg
+            context.stroke(legR, with: .color(rActive ? tint : baseStroke), style: StrokeStyle(lineWidth: rActive ? 2 : 1.2, lineCap: .round, lineJoin: .round))
+
+            // Left leg (viewer-right)
+            var legL = Path()
+            legL.move(to: CGPoint(x: 19 * sx, y: 24.5 * sy))
+            legL.addLine(to: CGPoint(x: 20.5 * sx, y: 29 * sy))
+            legL.addLine(to: CGPoint(x: 23 * sx, y: 32 * sy))
+            legL.move(to: CGPoint(x: 19 * sx, y: 32 * sy))
+            legL.addLine(to: CGPoint(x: 25 * sx, y: 32 * sy))
+            let lActive = activeZone == .leftLeg
+            context.stroke(legL, with: .color(lActive ? tint : baseStroke), style: StrokeStyle(lineWidth: lActive ? 2 : 1.2, lineCap: .round, lineJoin: .round))
+        }
+        .frame(width: 26, height: 30)
+        .accessibilityHidden(true)
     }
 }

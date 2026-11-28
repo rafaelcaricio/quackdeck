@@ -101,11 +101,13 @@ final class DemoSessionTests: XCTestCase {
         }
         XCTAssertTrue(slotGuardCleared)
 
-        appState.updateDriveStick(forward: 0.6, strafeLeft: -0.3)
+        appState.updateDriveStick(forward: 0.6, turnLeft: -0.3)
+        appState.updateStrafeRocker(strafeLeft: 0.4)
         await appState.requestAction(.stopMoving)
         XCTAssertEqual(appState.cockpitState, .walking(hasSitstand: true))
         XCTAssertEqual(appState.stickForward, 0)
-        XCTAssertEqual(appState.stickStrafeLeft, 0)
+        XCTAssertEqual(appState.stickTurnLeft, 0)
+        XCTAssertEqual(appState.strafeLeft, 0)
         XCTAssertEqual(appState.telemetry.robotState?.movement.requested, [0, 0, 0])
 
         // U5 Walking -> Sit -> U6a Sitting -> U6b Seated (~2.2 s settle)
@@ -198,15 +200,18 @@ final class DemoSessionTests: XCTestCase {
         appState.startDemoMode(startWalking: true)
         try await Task.sleep(nanoseconds: 100_000_000)
 
-        appState.updateDriveStick(forward: 0.9, strafeLeft: -0.6)
+        appState.updateDriveStick(forward: 0.9, turnLeft: -0.6)
+        appState.updateStrafeRocker(strafeLeft: 0.5)
         appState.updateTurnRocker(yawLeft: 0.75)
         XCTAssertEqual(appState.stickForward, 0.9, accuracy: 0.001)
-        XCTAssertEqual(appState.stickStrafeLeft, -0.6, accuracy: 0.001)
+        XCTAssertEqual(appState.stickTurnLeft, -0.6, accuracy: 0.001)
+        XCTAssertEqual(appState.strafeLeft, 0.5, accuracy: 0.001)
         XCTAssertEqual(appState.turnYawLeft, 0.75, accuracy: 0.001)
 
         appState.handleScenePhaseChange(.background)
         XCTAssertEqual(appState.stickForward, 0)
-        XCTAssertEqual(appState.stickStrafeLeft, 0)
+        XCTAssertEqual(appState.stickTurnLeft, 0)
+        XCTAssertEqual(appState.strafeLeft, 0)
         XCTAssertEqual(appState.turnYawLeft, 0)
 
         try await Task.sleep(nanoseconds: 600_000_000)
@@ -250,7 +255,8 @@ final class DemoSessionTests: XCTestCase {
         }
 
         XCTAssertEqual(appState.cockpitState, .walking(hasSitstand: true))
-        appState.updateDriveStick(forward: 0.75, strafeLeft: -0.5)
+        appState.updateDriveStick(forward: 0.75, turnLeft: -0.5)
+        appState.updateStrafeRocker(strafeLeft: 0.4)
         appState.updateTurnRocker(yawLeft: 0.6)
         await appState.requestAction(.relax)
         XCTAssertEqual(appState.pendingConfirmation, .relaxOrRest(isSeated: false))
@@ -258,7 +264,8 @@ final class DemoSessionTests: XCTestCase {
         await appState.forceReconnect()
 
         XCTAssertEqual(appState.stickForward, 0)
-        XCTAssertEqual(appState.stickStrafeLeft, 0)
+        XCTAssertEqual(appState.stickTurnLeft, 0)
+        XCTAssertEqual(appState.strafeLeft, 0)
         XCTAssertEqual(appState.turnYawLeft, 0)
         XCTAssertNil(appState.pendingConfirmation)
         XCTAssertFalse(appState.isRetryingConnection)
@@ -276,19 +283,22 @@ final class DemoSessionTests: XCTestCase {
         appState.startDemoMode(startWalking: true)
         try await Task.sleep(nanoseconds: 100_000_000)
 
-        appState.updateDriveStick(forward: 0.8, strafeLeft: -0.4)
+        appState.updateDriveStick(forward: 0.8, turnLeft: -0.4)
+        appState.updateStrafeRocker(strafeLeft: 0.5)
         appState.updateTurnRocker(yawLeft: -0.7)
         appState.handleScenePhaseChange(.background)
 
         XCTAssertEqual(appState.stickForward, 0)
-        XCTAssertEqual(appState.stickStrafeLeft, 0)
+        XCTAssertEqual(appState.stickTurnLeft, 0)
+        XCTAssertEqual(appState.strafeLeft, 0)
         XCTAssertEqual(appState.turnYawLeft, 0)
 
         appState.handleScenePhaseChange(.active)
         try await Task.sleep(nanoseconds: 150_000_000)
 
         XCTAssertEqual(appState.stickForward, 0)
-        XCTAssertEqual(appState.stickStrafeLeft, 0)
+        XCTAssertEqual(appState.stickTurnLeft, 0)
+        XCTAssertEqual(appState.strafeLeft, 0)
         XCTAssertEqual(appState.turnYawLeft, 0)
         XCTAssertEqual(appState.telemetry.robotState?.movement.requested ?? [1, 1, 1], [0, 0, 0])
 
@@ -532,7 +542,7 @@ final class DemoSessionTests: XCTestCase {
         }
 
         // Default speed cap is 0.30 m/s
-        appState.updateDriveStick(forward: 1.0, strafeLeft: 0.0)
+        appState.updateDriveStick(forward: 1.0, turnLeft: 0.0)
         appState.updateTurnRocker(yawLeft: 1.0)
         let sawDefaultMove = try await waitUntil(timeoutSeconds: 1.0) {
             let req = appState.telemetry.robotState?.movement.requested ?? []
@@ -561,6 +571,81 @@ final class DemoSessionTests: XCTestCase {
             return req.count == 3 && abs(req[0] - 0.30) < 0.001 && abs(req[2] - 1.50) < 0.001
         }
         XCTAssertTrue(sawResetMove, "Got \(appState.telemetry.robotState?.movement.requested ?? [])")
+
+        await appState.disconnect()
+    }
+
+    func testFusedWalkTurnStickAndSideWalkRockerKinematics() async throws {
+        let appState = AppState()
+        appState.startDemoMode(startWalking: true)
+        defer {
+            Task { @MainActor in
+                await appState.disconnect()
+            }
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        // 1. Diagonal forward + left on fused Walk+Turn stick
+        appState.updateDriveStick(forward: 1.0, turnLeft: 0.5)
+        let sawDiag = try await waitUntil(timeoutSeconds: 1.0) {
+            let req = appState.telemetry.robotState?.movement.requested ?? []
+            return req.count == 3
+                && abs(req[0] - 0.30) < 0.001
+                && abs(req[1]) < 0.001
+                && abs(req[2] - 0.75) < 0.001
+        }
+        XCTAssertTrue(sawDiag, "Got \(appState.telemetry.robotState?.movement.requested ?? [])")
+
+        // 2. Pure left on fused stick turns proportionally in place (vyaw = +0.75 rad/s, vx = 0, vy = 0)
+        appState.updateDriveStick(forward: 0.0, turnLeft: 0.5)
+        let sawPureTurn = try await waitUntil(timeoutSeconds: 1.0) {
+            let req = appState.telemetry.robotState?.movement.requested ?? []
+            return req.count == 3
+                && abs(req[0]) < 0.001
+                && abs(req[1]) < 0.001
+                && abs(req[2] - 0.75) < 0.001
+        }
+        XCTAssertTrue(sawPureTurn, "Got \(appState.telemetry.robotState?.movement.requested ?? [])")
+
+        // 3. Backward + left keeps left = +vyaw (no reverse-steering inversion)
+        appState.updateDriveStick(forward: -0.5, turnLeft: 0.5)
+        let sawReverseLeft = try await waitUntil(timeoutSeconds: 1.0) {
+            let req = appState.telemetry.robotState?.movement.requested ?? []
+            return req.count == 3
+                && abs(req[0] + 0.15) < 0.001
+                && abs(req[1]) < 0.001
+                && abs(req[2] - 0.75) < 0.001
+        }
+        XCTAssertTrue(sawReverseLeft, "Got \(appState.telemetry.robotState?.movement.requested ?? [])")
+
+        // 4. Side-walk rocker drives vy directly and obeys activeMaxLinearSpeed
+        appState.updateDriveStick(forward: 0.0, turnLeft: 0.0)
+        appState.updateStrafeRocker(strafeLeft: 1.0)
+        let sawSideWalk = try await waitUntil(timeoutSeconds: 1.0) {
+            let req = appState.telemetry.robotState?.movement.requested ?? []
+            return req.count == 3
+                && abs(req[0]) < 0.001
+                && abs(req[1] - 0.30) < 0.001
+                && abs(req[2]) < 0.001
+        }
+        XCTAssertTrue(sawSideWalk, "Got \(appState.telemetry.robotState?.movement.requested ?? [])")
+
+        appState.updateMaxLinearSpeed(0.15, for: "demo-duck")
+        let sawSlowSide = try await waitUntil(timeoutSeconds: 1.0) {
+            let req = appState.telemetry.robotState?.movement.requested ?? []
+            return req.count == 3 && abs(req[1] - 0.15) < 0.001
+        }
+        XCTAssertTrue(sawSlowSide, "Got \(appState.telemetry.robotState?.movement.requested ?? [])")
+
+        // 5. Combined stick yaw + turn rocker yaw clamps cleanly to +/- 1.50 rad/s
+        appState.updateStrafeRocker(strafeLeft: 0.0)
+        appState.updateDriveStick(forward: 0.0, turnLeft: 0.8)
+        appState.updateTurnRocker(yawLeft: 1.0)
+        let sawClampedYaw = try await waitUntil(timeoutSeconds: 1.0) {
+            let req = appState.telemetry.robotState?.movement.requested ?? []
+            return req.count == 3 && abs(req[2] - 1.50) < 0.001
+        }
+        XCTAssertTrue(sawClampedYaw, "Got \(appState.telemetry.robotState?.movement.requested ?? [])")
 
         await appState.disconnect()
     }

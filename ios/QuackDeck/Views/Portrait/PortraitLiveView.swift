@@ -405,20 +405,22 @@ struct PortraitLiveView: View {
     }
 
     private func driveStage(isCompact: Bool) -> some View {
-        HStack(alignment: .center, spacing: 14) {
+        HStack(alignment: .center, spacing: 12) {
             VirtualStickView(
                 appState: appState,
-                size: isCompact ? 132 : 136,
+                size: isCompact ? 132 : 140,
                 isGlass: false
             )
 
-            VStack(spacing: QuackTheme.controlSpacing) {
+            VStack(spacing: isCompact ? 6 : 7) {
                 TurnRockerView(appState: appState, style: .portraitSplit)
 
-                quackAndCenterRow(height: 56)
+                StrafeRockerView(appState: appState, style: .portraitSplit)
+
+                quackAndCenterRow(height: isCompact ? 44 : 46)
 
                 Text(velocitySummaryText)
-                    .font(QuackTheme.monoValue(size: 11, weight: .regular))
+                    .font(QuackTheme.monoValue(size: 10.5, weight: .regular))
                     .foregroundStyle(QuackTheme.creamText.opacity(0.55))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
@@ -484,11 +486,11 @@ struct PortraitLiveView: View {
     private var velocitySummaryText: String {
         let maxLinear = appState.activeMaxLinearSpeed
         let vx = appState.stickForward * maxLinear
-        let vy = appState.stickStrafeLeft * maxLinear
-        let speed = hypot(vx, vy)
+        let vy = appState.strafeLeft * maxLinear
+        let vyaw = appState.combinedYawNormalized * LiveRobotSession.maxAngularSpeed
         if appState.activeDuckPreferences.isCustomSpeedLimit {
-            return String(format: "%.2f / %.2f m/s · Drag video to look", speed, maxLinear)
+            return String(format: "%.2f/%.2f m/s · yaw %+.2f", hypot(vx, vy), maxLinear, vyaw)
         }
-        return String(format: "%.2f m/s · Drag video to look", speed)
+        return String(format: "vx %+.2f · vy %+.2f · yaw %+.2f", vx, vy, vyaw)
     }
 }

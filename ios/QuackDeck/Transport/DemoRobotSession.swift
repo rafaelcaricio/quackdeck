@@ -83,6 +83,8 @@ final class DemoRobotSession: RobotSessionTransport {
     private var pendingEnableWhenImuReady: Bool = false
 
     private var sensorsVisible: Bool = false
+    private var vetbookVisible: Bool = false
+    private var demoVetbook: Vetbook = DemoRobotSession.makeInitialVetbook()
     private var simTask: Task<Void, Never>?
     private var tickCount: UInt64 = 0
     private var startTime: Date = Date()
@@ -167,6 +169,9 @@ final class DemoRobotSession: RobotSessionTransport {
         )
 
         publishPolicyAndSubscribeMetadata()
+        demoVetbook = Self.makeInitialVetbook()
+        telemetry.vetbook = demoVetbook
+        telemetry.vetbookFetchedAt = startTime
         publishHealthSnapshot(elapsed: 0)
         stepSimulation(dt: 0.05, forcePublishState: true)
         lastWirePhaseKey = currentWirePhaseKey(now: Date())
@@ -177,6 +182,43 @@ final class DemoRobotSession: RobotSessionTransport {
     func setSensorsVisible(_ visible: Bool) {
         sensorsVisible = visible
         telemetry.tofHz = visible ? 15.0 : 10.0
+    }
+
+    func setVetbookVisible(_ visible: Bool) {
+        vetbookVisible = visible
+    }
+
+    func refreshVetbook() async {
+        telemetry.vetbook = demoVetbook
+        telemetry.vetbookFetchedAt = Date()
+        onStateUpdated?()
+    }
+
+    func addVetbookNote(_ text: String) async throws -> IntentResult {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return IntentResult(accepted: false, reason: "Note cannot be empty.")
+        }
+        let nowSec = UInt64(max(0, Date().timeIntervalSince1970))
+        demoVetbook.events.append(VetbookEvent(at: nowSec, kind: "note", text: trimmed))
+        if demoVetbook.events.count > Vetbook.maxEvents {
+            demoVetbook.events.removeFirst(demoVetbook.events.count - Vetbook.maxEvents)
+        }
+        telemetry.vetbook = demoVetbook
+        telemetry.vetbookFetchedAt = Date()
+        onStateUpdated?()
+        return IntentResult(accepted: true)
+    }
+
+    func fetchAccountStatus() async -> AccountStatusResult? {
+        nil
+    }
+
+    func shareVetbook(listed _: Bool) async throws -> VetbookShareResult {
+        throw BleManagerError.rpcError(
+            code: -32601,
+            message: "Public Hugging Face sharing is disabled in Demo Mode. Export a Card Studio PNG instead."
+        )
     }
 
     func setMove(vx: Double, vy: Double, vyaw: Double) {
@@ -327,6 +369,8 @@ final class DemoRobotSession: RobotSessionTransport {
         commandMove = (0, 0, 0)
         activeDemoKickSide = side
         simMode = .kicking(side: side, startedAt: Date())
+        demoVetbook.life.skills[side.skillName, default: 0] += 1
+        telemetry.vetbook = demoVetbook
         publishImmediateWireSnapshot()
         return IntentResult(accepted: true)
     }
@@ -360,6 +404,8 @@ final class DemoRobotSession: RobotSessionTransport {
         activeEmotion = ActiveDemoEmotion(name: name, startedAt: now, duration: duration)
         activeDemoEmotionName = name
         commandMove = (0, 0, 0)
+        demoVetbook.life.skills[name, default: 0] += 1
+        telemetry.vetbook = demoVetbook
         if MicroduckEmotions.maySitRobot(name) && simMode == .walking && simHasSitstand {
             simMode = .sitting(startedAt: now)
         }
@@ -551,6 +597,9 @@ final class DemoRobotSession: RobotSessionTransport {
 
     func playQuack() async {
         lastQuackAt = Date()
+        demoVetbook.life.tallies[VetbookKey.sounds, default: 0] += 1
+        demoVetbook.life.tallies[VetbookKey.beakFlaps, default: 0] += 2
+        telemetry.vetbook = demoVetbook
         telemetry.statusBanner = "Quack!"
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -1325,7 +1374,7 @@ final class DemoRobotSession: RobotSessionTransport {
             )
         }
 
-        // Health & policies at 1 Hz
+        // Health, policies, and live Vet Book counter tick at 1 Hz
         if tickCount % 20 == 0 {
             batteryVolts = max(10.5, batteryVolts - 0.0008)
             batteryPercent = max(5, min(100, (batteryVolts - 10.2) / (12.6 - 10.2) * 100.0))
@@ -1334,6 +1383,10 @@ final class DemoRobotSession: RobotSessionTransport {
             } else {
                 motorMaxTempC = max(41.0, motorMaxTempC - 0.04)
             }
+            let planarSpeed = hypot(activeMove.0, activeMove.1)
+            advanceDemoVetbookOneSecond(wire: wire, planarSpeed: planarSpeed, isWalking: isWalking, yawRate: abs(activeMove.2))
+            telemetry.vetbook = demoVetbook
+            telemetry.vetbookFetchedAt = now
             publishPolicyAndSubscribeMetadata(now: now)
             publishHealthSnapshot(elapsed: elapsed)
             onStateUpdated?()
@@ -1611,5 +1664,203 @@ final class DemoRobotSession: RobotSessionTransport {
         let y = cr * sp * cy + sr * cp * sy
         let z = cr * cp * sy - sr * sp * cy
         return [w, x, y, z]
+    }
+
+    private func advanceDemoVetbookOneSecond(
+        wire: ResolvedSimWire,
+        planarSpeed: Double,
+        isWalking: Bool,
+        yawRate: Double
+    ) {
+        demoVetbook.life.powered_s += 1.0
+        if wire.isTorqueOn {
+            demoVetbook.life.torqued_s += 1.0
+        }
+        if wire.isPickedUp {
+            demoVetbook.life.in_hands_s += 1.0
+        } else if wire.isFallen {
+            demoVetbook.life.fallen_s += 1.0
+        } else if wire.isCrouched {
+            demoVetbook.life.sitting_s += 1.0
+        } else if isWalking {
+            demoVetbook.life.walking_s += 1.0
+            demoVetbook.life.distance_m += planarSpeed
+            demoVetbook.life.turned_rad += yawRate
+        } else if wire.isTorqueOn {
+            demoVetbook.life.standing_s += 1.0
+        }
+
+        for idx in demoVetbook.motors.indices {
+            if wire.isTorqueOn {
+                demoVetbook.motors[idx].wear.torqued_s += 1.0
+                let isLeg = idx < 5 || idx >= 10
+                let ma = (isWalking && isLeg) ? 0.42 : (isLeg ? 0.24 : 0.14)
+                demoVetbook.motors[idx].wear.charge_as += ma
+                if isWalking && isLeg {
+                    demoVetbook.motors[idx].wear.travel_rad += 0.55
+                }
+            }
+        }
+    }
+
+    private static func makeInitialVetbook() -> Vetbook {
+        let nowSec = UInt64(max(1_700_000_000, Date().timeIntervalSince1970))
+        let openedSec = nowSec - (120 * 86_400)
+        let swapSec = nowSec - (32 * 86_400)
+        let updateSec = nowSec - (14 * 86_400)
+        let policySec = nowSec - (7 * 86_400)
+        let chargeSec = nowSec - (2 * 86_400)
+        let noteSec = nowSec - 86_400
+
+        let life = VetbookLife(
+            powered_s: 304_200,
+            torqued_s: 113_040,
+            walking_s: 42_480,
+            standing_s: 66_960,
+            sitting_s: 79_560,
+            in_hands_s: 51_120,
+            fallen_s: 5_040,
+            theremin_s: 540,
+            singing_s: 1_260,
+            distance_m: 1_245.6,
+            turned_rad: 1_480.0,
+            boots: 64,
+            starts: 71,
+            updates: 6,
+            falls: 29,
+            soft_landings: 24,
+            pickups: 118,
+            ground_picks: 9,
+            sit_downs: 144,
+            stand_ups: 141,
+            wake_ups: 68,
+            pets: 82,
+            songs: 14,
+            motor_reboots: 2,
+            power_offs: 61,
+            charges: 124,
+            skills: [
+                "kick_left": 42,
+                "kick_right": 38,
+                "laugh": 29,
+                "excited": 24,
+                "curious": 19,
+                "yes": 15,
+                "devastated": 7,
+                "sad": 6
+            ],
+            bus_drops: 11,
+            missed_ticks: 18,
+            hottest_motor_c: 64.2,
+            hottest_cpu_c: 68.5,
+            lowest_volts: 10.18,
+            highest_volts: 12.56,
+            tallies: [
+                VetbookKey.upsideDownS: 185,
+                VetbookKey.flashlightS: 4_120,
+                VetbookKey.flashlightOn: 48,
+                VetbookKey.sounds: 640,
+                VetbookKey.beakFlaps: 1_380,
+                VetbookKey.gaitChanges: 9,
+                VetbookKey.throttledS: 42,
+                VetbookKey.photos: 134,
+                VetbookKey.videoS: 19_800,
+                VetbookKey.remoteVisits: 16,
+                VetbookKey.surfaceM2: 684,
+                VetbookKey.tofFrames: 184_200
+            ],
+            highs: [
+                VetbookKey.spinDps: 590,
+                VetbookKey.topSpeedMps: 0.34,
+                VetbookKey.walkStreakM: 128,
+                VetbookKey.tiltSurvivedDeg: 38,
+                VetbookKey.peakCurrentA: 1.34,
+                VetbookKey.jointSpeedDps: 490,
+                VetbookKey.onOneChargeS: 7_920,
+                VetbookKey.farthestMm: 3_420
+            ],
+            lows: [
+                VetbookKey.closestMm: 24
+            ]
+        )
+
+        // Realistic per-joint differential wear across legs & head.
+        let profile: [(id: UInt8, name: String, avgMa: Double, torqueFactor: Double, turns: Double, hottestC: Double, hotS: Double)] = [
+            (20, "left_hip_yaw",   210, 0.98, 2240, 46.2, 0),
+            (21, "left_hip_roll",  295, 0.99, 2980, 51.8, 0),
+            (22, "left_hip_pitch", 365, 1.00, 4420, 56.4, 0),
+            (23, "left_knee",      515, 0.32, 1890, 72.1, 142), // Swapped 32d ago + 1 trip
+            (24, "left_ankle",     390, 1.00, 3910, 55.2, 0),
+            (30, "neck_pitch",     195, 0.95, 1650, 44.0, 0),
+            (31, "head_pitch",     185, 0.95, 2810, 43.2, 0),
+            (32, "head_yaw",       125, 0.95, 3340, 39.8, 0),
+            (33, "head_roll",      115, 0.95, 1980, 39.1, 0),
+            (34, "mouth",           95, 0.65, 1380, 37.5, 0),
+            (10, "right_hip_yaw",  205, 0.98, 2190, 45.8, 0),
+            (11, "right_hip_roll", 288, 0.99, 2910, 50.9, 0),
+            (12, "right_hip_pitch",352, 1.00, 4310, 55.1, 0),
+            (13, "right_knee",     445, 1.00, 5610, 61.9, 0),
+            (14, "right_ankle",    382, 1.00, 3860, 54.6, 0)
+        ]
+
+        let identity = VetbookMotorIdentity(model: 2915, firmware: 46)
+        let motors: [VetbookMotorRecord] = profile.map { item in
+            let isSwappedKnee = item.id == 23
+            let torqued = life.torqued_s * item.torqueFactor
+            let chargeAs = (item.avgMa / 1000.0) * torqued
+            let travelRad = item.turns * 2.0 * .pi
+            let trips = isSwappedKnee ? VetbookTrips(overheat: 0, encoder: 0, shock: 0, overload: 1) : VetbookTrips()
+            let retired: [VetbookRetiredServo] = isSwappedKnee ? [
+                VetbookRetiredServo(
+                    installed: openedSec,
+                    removed: swapSec,
+                    wear: VetbookWear(
+                        torqued_s: 102_240,
+                        travel_rad: 3_620 * 2.0 * .pi,
+                        charge_as: 49_075,
+                        hottest_c: 74.6,
+                        hot_s: 318,
+                        trips: VetbookTrips(overheat: 1, encoder: 0, shock: 0, overload: 2)
+                    ),
+                    identity: VetbookMotorIdentity(model: 2915, firmware: 42)
+                )
+            ] : []
+
+            return VetbookMotorRecord(
+                id: item.id,
+                joint: item.name,
+                installed: isSwappedKnee ? swapSec : openedSec,
+                wear: VetbookWear(
+                    torqued_s: torqued,
+                    travel_rad: travelRad,
+                    charge_as: chargeAs,
+                    hottest_c: item.hottestC,
+                    hot_s: item.hotS,
+                    trips: trips
+                ),
+                identity: identity,
+                retired: retired
+            )
+        }
+
+        let events = [
+            VetbookEvent(at: openedSec, kind: "opened", text: "the vet book was opened"),
+            VetbookEvent(at: swapSec, kind: "swap", text: "left_knee (id 23): new servo, the old one lasted 28.4 h of torque"),
+            VetbookEvent(at: updateSec, kind: "update", text: "updated robotd to daemon-v0.23.0"),
+            VetbookEvent(at: policySec, kind: "policy", text: "walk slot loaded alpha_walk_v3 (official)"),
+            VetbookEvent(at: chargeSec, kind: "charge", text: "pack charged from 10.3 V to 12.5 V"),
+            VetbookEvent(at: noteSec, kind: "note", text: "checked left knee horn screws and fresh duck feet pads")
+        ]
+
+        return Vetbook(
+            schema: Vetbook.currentSchema,
+            opened: openedSec,
+            life: life,
+            motors: motors,
+            events: events,
+            last_boot_id: "demo-boot-64",
+            last_version: "daemon-v0.23.0",
+            last_volts: 11.92
+        )
     }
 }

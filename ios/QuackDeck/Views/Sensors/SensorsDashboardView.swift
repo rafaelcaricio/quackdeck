@@ -3,10 +3,19 @@ import SwiftUI
 struct SensorsDashboardView: View {
     let appState: AppState
     let isCompactDrawer: Bool
+    var canSelectJointForXRay: ((String) -> Bool)? = nil
+    var onSelectJointForXRay: ((String) -> Void)? = nil
 
-    init(appState: AppState, isCompactDrawer: Bool = false) {
+    init(
+        appState: AppState,
+        isCompactDrawer: Bool = false,
+        canSelectJointForXRay: ((String) -> Bool)? = nil,
+        onSelectJointForXRay: ((String) -> Void)? = nil
+    ) {
         self.appState = appState
         self.isCompactDrawer = isCompactDrawer
+        self.canSelectJointForXRay = canSelectJointForXRay
+        self.onSelectJointForXRay = onSelectJointForXRay
     }
 
     private var loopBadge: (text: String, color: Color) {
@@ -137,7 +146,9 @@ struct SensorsDashboardView: View {
             robotState: t.robotState,
             model: t.model,
             motors: t.health?.motors,
-            isCompact: compact
+            isCompact: compact,
+            canSelectJoint: canSelectJointForXRay,
+            onSelectJoint: onSelectJointForXRay
         )
     }
 }

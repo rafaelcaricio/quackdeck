@@ -50,12 +50,13 @@ QuackDeck pairs an adaptive SwiftUI iPhone cockpit (Portrait and Landscape) with
 
 - **Low-latency WebRTC video with Portrait framing:** Native `VideoToolbox` H.264 decoding supporting High profile alongside constrained and baseline profiles, automatic camera rotation (`media.video`), and Portrait **Full frame** vs **Fill screen** switching (corner toggle + double-tap on the video feed) that keeps the ToF depth overlay and drag-to-look gaze aligned across modes.
 - **Configurable 8×8 ToF overlay:** Live VL53L5CX depth grid rendered over the camera feed with persisted on/off and opacity controls (`5%–100%`).
-- **Adaptive touch cockpit:** No gamepad required — virtual drive thumbstick, zero-delay turn rocker, drag-to-look head aiming, physical left/right **Kick L** & **Kick R** actions in Portrait (`P3`) and Landscape (`L2`), and state-driven posture controls (`Init`, `Walk`, `Hold`, `Sit`, `Stand`, `Relax`, `Shut Down`).
+- **Adaptive touch cockpit:** No gamepad required — fused Walk + Turn thumbstick (walk forward/back and steer left/right together), stacked Turn-in-Place and Side-walk rockers, drag-to-look head aiming, physical left/right **Kick L** & **Kick R** actions in Portrait (`P3`) and Landscape (`L2`), and state-driven posture controls (`Init`, `Walk`, `Hold`, `Sit`, `Stand`, `Relax`, `Shut Down`).
 - **Dynamic robot emotions:** Discovers available emotion skills from the daemon (`SubscribeResult.skills` minus policy skills) and triggers `robot.do` animations in `U5 Walking` and `U6b Seated` via a floating auto-closing glass **Emote** picker (with `May sit` badges on posture-changing emotions like `devastated`).
 - **Secure onboarding & reconnect:** CoreBluetooth discovery, `md1:` QR / setup-code pairing with `Noise_NNpsk0` encryption, Wi-Fi provisioning, and bounded-backoff LAN auto-reconnect.
 - **Per-robot preferences & speaker audio:** Configure each paired duck's top walk speed (`0.05–0.30 m/s`, saved locally per duck) and adjust the robot's speaker volume (`0–100%`, mute, and `Test Quack` via `robot.volume` / `robot.setVolume`) from **My Ducks → Duck Settings**.
-- **Live telemetry dashboard:** 8×8 ToF depth heatmap, body & head IMU attitude, battery & system health, and 15-joint load/tracking-error grid.
-- **Offline Demo Mode:** Simulate video, ToF, IMUs, joints, all 13 default emotions, and full posture/shutdown lifecycles without hardware.
+- **Live telemetry dashboard:** 8×8 ToF depth heatmap, body & head IMU attitude, battery & system health, and 15-joint load/tracking-error grid with tap-to-inspect jumping straight into the Vet Book X-Ray.
+- **Vet Book & Bionic X-Ray:** Lifetime health record, X-Ray-first Portrait layout with expandable 3D-tilting & flippable holographic collector card (6-axis stat radar), interactive SceneKit 3D Microduck CAD inspection (`3D | FRONT | SIDE | QUAD` views with translucent X-Ray shell and all 15 real `xl330` servos highlighted, 5 lenses, `Lifetime` vs `Session` delta, below-stage Robot R/L bilateral symmetry, Master Caution, 4-bit trip LEDs, retired servo history), 27 badges, clinic log notes with safe offline queuing and Undo removal for unsent notes, offline per-duck caching, and 5-skin **Card Studio** (`Holo FIFA`, `Receipt`, `Game Boy`, `Passport`, `Polaroid`) PNG sharing.
+- **Offline Demo Mode:** Simulate video, ToF, IMUs, joints, all 13 default emotions, a populated Vet Book, and full posture/shutdown lifecycles without hardware.
 
 ## Quick Start
 
@@ -94,7 +95,7 @@ QuackDeck pairs an adaptive SwiftUI iPhone cockpit (Portrait and Landscape) with
    xcodebuild test -project QuackDeck.xcodeproj -scheme QuackDeck \
      -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
    ```
-   To launch straight into Offline Demo Mode in Xcode or Simulator, pass `--demo` (starts in `U2 Limp`), optionally combined with `--demo-walking` (`U5 Walking`), `--sensors`, or `--landscape`.
+   To launch straight into Offline Demo Mode in Xcode or Simulator, pass `--demo` (starts in `U2 Limp`), optionally combined with `--demo-walking` (`U5 Walking`), `--sensors`, `--vetbook`, or `--landscape`.
 
 ### Installing on a Physical iPhone
 
@@ -135,7 +136,7 @@ duck-ipc-proto = { path = "/path/to/your/microduck/duck-ipc-proto" }
 ## Repository Layout
 
 - [`ios/QuackDeck`](ios/QuackDeck) — SwiftUI cockpit, `WebRTC` integration, CoreBluetooth manager, Keychain vault, sensor views, `Assets.xcassets`, and Offline Demo Mode.
-- [`ios/QuackDeckTests`](ios/QuackDeckTests) — Swift unit tests (`CoreBridgeTests`, `ProtoModelsTests`, `DemoSessionTests`, `CockpitStateTests`, `LegalNoticesTests`).
+- [`ios/QuackDeckTests`](ios/QuackDeckTests) — Swift unit tests (`CoreBridgeTests`, `ProtoModelsTests`, `DemoSessionTests`, `CockpitStateTests`, `LegalNoticesTests`, `VetbookTests`).
 - [`rust/quackdeck-core`](rust/quackdeck-core) — Rust C-ABI library wrapping `duck-ble`, `duck-auth`, and `duck-ipc-proto`, plus Noise TCP tunnels on `:9443` (WebSocket signalling) and `:9444` (NDJSON JSON-RPC).
 - [`scripts/build-rust.sh`](scripts/build-rust.sh) — Builds `QuackDeckCore.xcframework` for iOS devices (`aarch64-apple-ios`) and iOS Simulator (`aarch64-apple-ios-sim`).
 - [`project.yml`](project.yml) & [`ios/Signing.xcconfig`](ios/Signing.xcconfig) — XcodeGen specification and shared signing config (optionally includes gitignored `ios/Local.xcconfig`).
@@ -155,7 +156,7 @@ QuackDeck is licensed under the **Apache License, Version 2.0** (`Copyright 2026
 ### Pollen Robotics License Compliance
 
 - QuackDeck links against Pollen Robotics' upstream Microduck crates (`duck-auth`, `duck-ble`, `duck-ipc-proto`) from [pollen-robotics/microduck](https://github.com/pollen-robotics/microduck), which are also licensed under the **Apache License, Version 2.0**. The full license and attribution notices are included in [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE) and bundled inside the iOS app under **My Ducks -> Licenses & Notices**.
-- QuackDeck does **not** include Pollen Robotics' 3D CAD/STL model files (separately licensed under CC BY-NC-SA 4.0 in `pollen-robotics/microduck_rl`) or Pollen Robotics logos/brand assets.
+- QuackDeck bundles `MicroduckReal.scn`, a 3D SceneKit assembly derived from Pollen Robotics' Open Microduck `.stl` CAD models in [pollen-robotics/microduck_rl](https://github.com/pollen-robotics/microduck_rl) under **CC BY-NC-SA 4.0** (see [`LICENSES/Microduck-3D-Models-CC-BY-NC-SA-4.0.md`](LICENSES/Microduck-3D-Models-CC-BY-NC-SA-4.0.md)); Pollen Robotics logos/brand assets and RL policy checkpoints are **not** included.
 - **Trademark & non-affiliation notice:** QuackDeck is an independent, unofficial open-source project and is not affiliated with, endorsed by, or sponsored by Pollen Robotics. "Pollen Robotics" and "Microduck" are trademarks of Pollen Robotics used solely to describe compatibility and upstream crate origin.
 
 See [`NOTICE`](NOTICE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for complete third-party attribution and license texts (including `stasel/WebRTC` / Google WebRTC under BSD 3-Clause and statically linked Rust crates).

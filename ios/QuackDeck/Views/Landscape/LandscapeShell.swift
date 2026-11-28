@@ -95,7 +95,18 @@ struct LandscapeShell: View {
             Divider()
                 .overlay(QuackTheme.creamText.opacity(0.12))
 
-            SensorsDashboardView(appState: appState, isCompactDrawer: true)
+            SensorsDashboardView(
+                appState: appState,
+                isCompactDrawer: true,
+                canSelectJointForXRay: { jointName in
+                    appState.canOpenJointInXRay(jointName: jointName)
+                },
+                onSelectJointForXRay: { jointName in
+                    QuackHaptics.light()
+                    isSensorsDrawerOpen = false
+                    appState.openJointInXRay(jointName: jointName, isLandscape: true)
+                }
+            )
         }
         .frame(width: width)
         .frame(maxHeight: .infinity)

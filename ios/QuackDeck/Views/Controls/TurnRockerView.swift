@@ -11,7 +11,71 @@ struct TurnRockerView: View {
     let appState: AppState
     var style: TurnRockerStyle = .portraitSplit
 
-    @State private var activeDirection: Int = 0 // 1 = left (+vyaw), -1 = right (-vyaw)
+    var body: some View {
+        DriveAxisRockerView(
+            appState: appState,
+            style: style,
+            leftTitle: style == .landscapeCompact ? "L" : "Turn L",
+            rightTitle: style == .landscapeCompact ? "R" : "Turn R",
+            leftSymbol: QuackIcon.turnLeft,
+            rightSymbol: QuackIcon.turnRight,
+            activeColor: QuackTheme.duckOrange,
+            idleBorderColor: QuackTheme.creamText.opacity(0.12),
+            pillBorderColor: QuackTheme.subtleBorder,
+            accessibilityLeftLabel: "Turn left",
+            accessibilityRightLabel: "Turn right",
+            accessibilityHintText: "Hold to turn continuously in place, or activate for a short turn pulse",
+            observedValue: appState.turnYawLeft,
+            onApply: { yawLeft in
+                appState.updateTurnRocker(yawLeft: yawLeft)
+            }
+        )
+    }
+}
+
+struct StrafeRockerView: View {
+    let appState: AppState
+    var style: TurnRockerStyle = .portraitSplit
+
+    var body: some View {
+        DriveAxisRockerView(
+            appState: appState,
+            style: style,
+            leftTitle: style == .landscapeCompact ? "L" : "Side L",
+            rightTitle: style == .landscapeCompact ? "R" : "Side R",
+            leftSymbol: QuackIcon.sideLeft,
+            rightSymbol: QuackIcon.sideRight,
+            activeColor: QuackTheme.acidCyan,
+            idleBorderColor: QuackTheme.acidCyan.opacity(0.28),
+            pillBorderColor: QuackTheme.acidCyan.opacity(0.32),
+            accessibilityLeftLabel: "Side-walk left",
+            accessibilityRightLabel: "Side-walk right",
+            accessibilityHintText: "Hold to side-walk continuously, or activate for a short side-step pulse",
+            observedValue: appState.strafeLeft,
+            onApply: { strafeLeft in
+                appState.updateStrafeRocker(strafeLeft: strafeLeft)
+            }
+        )
+    }
+}
+
+private struct DriveAxisRockerView: View {
+    let appState: AppState
+    let style: TurnRockerStyle
+    let leftTitle: String
+    let rightTitle: String
+    let leftSymbol: String
+    let rightSymbol: String
+    let activeColor: Color
+    let idleBorderColor: Color
+    let pillBorderColor: Color
+    let accessibilityLeftLabel: String
+    let accessibilityRightLabel: String
+    let accessibilityHintText: String
+    let observedValue: Double
+    let onApply: (Double) -> Void
+
+    @State private var activeDirection: Int = 0 // 1 = left (+axis), -1 = right (-axis)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isInhibited: Bool {
@@ -22,8 +86,8 @@ struct TurnRockerView: View {
         Group {
             switch style {
             case .portraitSplit:
-                HStack(spacing: QuackTheme.controlSpacing) {
-                    turnButton(title: "Left", direction: 1, pillMode: .none)
+                HStack(spacing: 6) {
+                    axisButton(title: leftTitle, direction: 1, pillMode: .none)
                         .overlay {
                             TurnHoldTouchOverlay(mode: .fixed(1), isEnabled: !isInhibited) { direction in
                                 if direction == 0 {
@@ -34,7 +98,7 @@ struct TurnRockerView: View {
                             }
                             .accessibilityHidden(true)
                         }
-                    turnButton(title: "Right", direction: -1, pillMode: .none)
+                    axisButton(title: rightTitle, direction: -1, pillMode: .none)
                         .overlay {
                             TurnHoldTouchOverlay(mode: .fixed(-1), isEnabled: !isInhibited) { direction in
                                 if direction == 0 {
@@ -48,12 +112,12 @@ struct TurnRockerView: View {
                 }
 
             case .landscapePill:
-                HStack(spacing: 6) {
-                    turnButton(title: "Turn", direction: 1, pillMode: .standard)
-                    turnButton(title: "Turn", direction: -1, pillMode: .standard)
+                HStack(spacing: 4) {
+                    axisButton(title: leftTitle, direction: 1, pillMode: .standard)
+                    axisButton(title: rightTitle, direction: -1, pillMode: .standard)
                 }
-                .padding(4)
-                .quackGlassPill()
+                .padding(3)
+                .quackGlassPill(borderColor: pillBorderColor)
                 .overlay {
                     TurnHoldTouchOverlay(mode: .splitHorizontal, isEnabled: !isInhibited) { direction in
                         applyDirection(direction)
@@ -62,12 +126,12 @@ struct TurnRockerView: View {
                 }
 
             case .landscapeCompact:
-                HStack(spacing: 6) {
-                    turnButton(title: "L", direction: 1, pillMode: .compact)
-                    turnButton(title: "R", direction: -1, pillMode: .compact)
+                HStack(spacing: 4) {
+                    axisButton(title: leftTitle, direction: 1, pillMode: .compact)
+                    axisButton(title: rightTitle, direction: -1, pillMode: .compact)
                 }
-                .padding(4)
-                .quackGlassPill()
+                .padding(3)
+                .quackGlassPill(borderColor: pillBorderColor)
                 .overlay {
                     TurnHoldTouchOverlay(mode: .splitHorizontal, isEnabled: !isInhibited) { direction in
                         applyDirection(direction)
@@ -78,7 +142,7 @@ struct TurnRockerView: View {
         }
         .environment(\.layoutDirection, .leftToRight)
         .opacity(isInhibited ? 0.45 : 1.0)
-        .onChange(of: appState.turnYawLeft) { _, newValue in
+        .onChange(of: observedValue) { _, newValue in
             if newValue == 0 && activeDirection != 0 {
                 activeDirection = 0
             }
@@ -92,9 +156,9 @@ struct TurnRockerView: View {
             activeDirection = 0
         }
         .onDisappear {
-            if activeDirection != 0 || appState.turnYawLeft != 0 {
+            if activeDirection != 0 || observedValue != 0 {
                 activeDirection = 0
-                appState.updateTurnRocker(yawLeft: 0)
+                onApply(0)
             }
         }
     }
@@ -110,26 +174,26 @@ struct TurnRockerView: View {
             if activeDirection != 0 {
                 activeDirection = 0
             }
-            if appState.turnYawLeft != 0 {
-                appState.updateTurnRocker(yawLeft: 0)
+            if observedValue != 0 {
+                onApply(0)
             }
             return
         }
         guard activeDirection != newDirection else { return }
         activeDirection = newDirection
         QuackHaptics.light()
-        appState.updateTurnRocker(yawLeft: Double(newDirection))
+        onApply(Double(newDirection))
     }
 
     private func releaseDirection(_ direction: Int) {
         guard activeDirection == direction else { return }
         activeDirection = 0
-        if appState.turnYawLeft != 0 {
-            appState.updateTurnRocker(yawLeft: 0)
+        if observedValue != 0 {
+            onApply(0)
         }
     }
 
-    private func pulseAccessibleTurn(_ direction: Int) {
+    private func pulseAccessibleStep(_ direction: Int) {
         guard !isInhibited else { return }
         applyDirection(direction)
         Task { @MainActor in
@@ -138,44 +202,44 @@ struct TurnRockerView: View {
         }
     }
 
-    private func turnButton(title: String, direction: Int, pillMode: PillMode) -> some View {
+    private func axisButton(title: String, direction: Int, pillMode: PillMode) -> some View {
         let isActive = activeDirection == direction
         let isLeft = direction > 0
-        let symbolName = isLeft ? QuackIcon.turnLeft : QuackIcon.turnRight
+        let symbolName = isLeft ? leftSymbol : rightSymbol
         let isPill = pillMode != .none
 
-        return HStack(spacing: pillMode == .compact ? 3 : (isPill ? 5 : 6)) {
+        return HStack(spacing: pillMode == .compact ? 3 : (isPill ? 4 : 5)) {
             if isLeft {
                 Image(systemName: symbolName)
-                    .font(.system(size: pillMode == .compact ? 12 : (isPill ? 13 : 14), weight: .semibold))
+                    .font(.system(size: pillMode == .compact ? 11.5 : (isPill ? 12 : 13), weight: .semibold))
             }
             Text(title)
-                .font(.system(size: pillMode == .compact ? 12 : (isPill ? 14 : 15), weight: .semibold))
+                .font(.system(size: pillMode == .compact ? 12 : (isPill ? 12.5 : 13.5), weight: .semibold))
                 .lineLimit(1)
-                .minimumScaleFactor(0.85)
+                .minimumScaleFactor(0.8)
             if !isLeft {
                 Image(systemName: symbolName)
-                    .font(.system(size: pillMode == .compact ? 12 : (isPill ? 13 : 14), weight: .semibold))
+                    .font(.system(size: pillMode == .compact ? 11.5 : (isPill ? 12 : 13), weight: .semibold))
             }
         }
         .foregroundStyle(isActive ? QuackTheme.inkSurface : QuackTheme.creamText)
-        .padding(.horizontal, pillMode == .compact ? 6 : (isPill ? 14 : 8))
+        .padding(.horizontal, pillMode == .compact ? 6 : (isPill ? 11 : 6))
         .frame(
-            minWidth: pillMode == .compact ? 45 : (isPill ? 84 : nil),
+            minWidth: pillMode == .compact ? 52 : (isPill ? 76 : nil),
             maxWidth: isPill ? nil : .infinity
         )
-        .frame(height: pillMode == .compact ? 40 : (isPill ? QuackTheme.minTouchTarget : 52))
+        .frame(height: isPill ? 38 : 46)
         .background {
             if isPill {
                 Capsule()
-                    .fill(isActive ? QuackTheme.duckOrange : Color.clear)
+                    .fill(isActive ? activeColor : Color.clear)
             } else {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(isActive ? QuackTheme.duckOrange : Color(hex: 0x161622))
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(isActive ? activeColor : Color(hex: 0x161622))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .strokeBorder(
-                                isActive ? QuackTheme.duckOrange : QuackTheme.creamText.opacity(0.12),
+                                isActive ? activeColor : idleBorderColor,
                                 lineWidth: 1
                             )
                     )
@@ -186,14 +250,14 @@ struct TurnRockerView: View {
         .contentShape(
             isPill
                 ? AnyShape(Capsule())
-                : AnyShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                : AnyShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         )
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(isLeft ? "Turn left" : "Turn right")
-        .accessibilityHint("Hold to turn continuously, or activate for a short turn pulse")
+        .accessibilityLabel(isLeft ? accessibilityLeftLabel : accessibilityRightLabel)
+        .accessibilityHint(accessibilityHintText)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction {
-            pulseAccessibleTurn(direction)
+            pulseAccessibleStep(direction)
         }
     }
 }

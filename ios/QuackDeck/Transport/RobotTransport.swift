@@ -52,6 +52,10 @@ struct TelemetrySnapshot: Equatable, Sendable {
     var isHealthStale: Bool = false
     var isVideoFirstFrameTimedOut: Bool = false
     var volumeStatus: RobotVolumeStatus = .unknown
+    var vetbook: Vetbook?
+    var vetbookFetchedAt: Date?
+    var vetbookUnsupported: Bool = false
+    var accountStatus: AccountStatusResult?
 
     var hasSitstand: Bool {
         CockpitStateResolver.hasSitstand(policies: policies, subscribeAck: subscribeAck)
@@ -111,6 +115,11 @@ protocol RobotSessionTransport: AnyObject {
     var currentIpAddress: String? { get }
 
     func setSensorsVisible(_ visible: Bool)
+    func setVetbookVisible(_ visible: Bool)
+    func refreshVetbook() async
+    func addVetbookNote(_ text: String) async throws -> IntentResult
+    func fetchAccountStatus() async -> AccountStatusResult?
+    func shareVetbook(listed: Bool) async throws -> VetbookShareResult
     func setMove(vx: Double, vy: Double, vyaw: Double)
     func setLook(y: Double, z: Double)
     func lookCenter()

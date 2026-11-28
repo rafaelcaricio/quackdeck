@@ -42,7 +42,22 @@ struct VirtualStickView: View {
                 )
                 .padding(16)
 
-            let chevronOpacity = isGlass ? 0.22 : 0.28
+            // Crosshair guide lines showing fused Walk (orange) and Turn (cyan) axes
+            ZStack {
+                Rectangle()
+                    .fill(QuackTheme.duckOrange.opacity(isGlass ? 0.14 : 0.16))
+                    .frame(width: 1)
+                    .padding(.vertical, 20)
+
+                Rectangle()
+                    .fill(QuackTheme.acidCyan.opacity(isGlass ? 0.14 : 0.16))
+                    .frame(height: 1)
+                    .padding(.horizontal, 20)
+            }
+            .allowsHitTesting(false)
+
+            let walkOpacity = isGlass ? 0.55 : 0.65
+            let turnOpacity = isGlass ? 0.65 : 0.72
             ZStack {
                 VStack {
                     Image(systemName: QuackIcon.chevronUp)
@@ -50,16 +65,17 @@ struct VirtualStickView: View {
                     Image(systemName: QuackIcon.chevronDown)
                 }
                 .padding(.vertical, 8)
+                .foregroundStyle(QuackTheme.duckOrange.opacity(walkOpacity))
 
                 HStack {
-                    Image(systemName: QuackIcon.chevronLeft)
+                    Image(systemName: QuackIcon.turnLeft)
                     Spacer()
-                    Image(systemName: QuackIcon.chevronRight)
+                    Image(systemName: QuackIcon.turnRight)
                 }
                 .padding(.horizontal, 8)
+                .foregroundStyle(QuackTheme.acidCyan.opacity(turnOpacity))
             }
-            .font(.system(size: 9, weight: .bold))
-            .foregroundStyle(QuackTheme.creamText.opacity(chevronOpacity))
+            .font(.system(size: 10, weight: .bold))
             .allowsHitTesting(false)
 
             Circle()
@@ -113,10 +129,10 @@ struct VirtualStickView: View {
                     }
                     dragOffset = CGSize(width: clampedX, height: clampedY)
 
-                    // Up is +forward, left is +strafeLeft
+                    // Up is +forward, left is +turnLeft (CCW)
                     let forward = Double(-clampedY / maxRadius)
-                    let strafeLeft = Double(-clampedX / maxRadius)
-                    appState.updateDriveStick(forward: forward, strafeLeft: strafeLeft)
+                    let turnLeft = Double(-clampedX / maxRadius)
+                    appState.updateDriveStick(forward: forward, turnLeft: turnLeft)
                 }
                 .onEnded { _ in
                     requiresFreshTouch = false
@@ -124,7 +140,7 @@ struct VirtualStickView: View {
                     withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
                         dragOffset = .zero
                     }
-                    appState.updateDriveStick(forward: 0, strafeLeft: 0)
+                    appState.updateDriveStick(forward: 0, turnLeft: 0)
                 }
         )
         .onChange(of: isInhibited) { _, inhibited in
@@ -147,20 +163,27 @@ struct VirtualStickView: View {
                 dragOffset = .zero
             }
         }
-        .onChange(of: appState.stickForward) { _, newValue in
-            if !isDragging && newValue == 0 && appState.stickStrafeLeft == 0 && dragOffset != .zero {
-                withAnimation(.spring(response: 0.2, dampingFraction: 0.8)) {
-                    dragOffset = .zero
-                }
-            }
+        .onChange(of: appState.stickForward) { _, _ in
+            resetVisualOffsetIfExternallyZeroed()
+        }
+        .onChange(of: appState.stickTurnLeft) { _, _ in
+            resetVisualOffsetIfExternallyZeroed()
         }
         .onDisappear {
             if isDragging || dragOffset != .zero {
                 isDragging = false
                 dragOffset = .zero
-                appState.updateDriveStick(forward: 0, strafeLeft: 0)
+                appState.updateDriveStick(forward: 0, turnLeft: 0)
             }
         }
-        .accessibilityLabel("Drive thumbstick")
+        .accessibilityLabel("Walk and turn thumbstick")
+    }
+
+    private func resetVisualOffsetIfExternallyZeroed() {
+        if !isDragging && appState.stickForward == 0 && appState.stickTurnLeft == 0 && dragOffset != .zero {
+            withAnimation(.spring(response: 0.2, dampingFraction: 0.8)) {
+                dragOffset = .zero
+            }
+        }
     }
 }

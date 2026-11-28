@@ -35,6 +35,7 @@ struct LandscapeHudOverlay: View {
                 Spacer(minLength: 4)
 
                 HStack(spacing: QuackTheme.controlSpacing) {
+                    vetBookButton
                     sensorsToggleButton
                     if appState.canShowStop {
                         StopPillButton(appState: appState)
@@ -140,7 +141,7 @@ struct LandscapeHudOverlay: View {
                 )
                 .frame(maxWidth: 368)
                 .padding(.trailing, 12)
-                .padding(.bottom, appState.canDrive ? 118 : 68)
+                .padding(.bottom, appState.canDrive ? 156 : 68)
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -167,9 +168,9 @@ struct LandscapeHudOverlay: View {
 
     @ViewBuilder
     private func trailingActionCluster(hasKicks: Bool, fitsCompactRow: Bool) -> some View {
-        VStack(alignment: .trailing, spacing: 10) {
+        VStack(alignment: .trailing, spacing: 8) {
             if appState.canLook {
-                if hasKicks {
+                if appState.canDrive || hasKicks {
                     HStack(spacing: 8) {
                         if appState.canTriggerEmotions {
                             emoteCompactButton
@@ -190,19 +191,26 @@ struct LandscapeHudOverlay: View {
 
             if appState.canDrive {
                 if hasKicks && fitsCompactRow {
-                    HStack(spacing: 12) {
+                    HStack(alignment: .bottom, spacing: 10) {
                         KickPairButtons(appState: appState, style: .landscapeCompact)
-                        TurnRockerView(appState: appState, style: .landscapeCompact)
+                        stackedDriveRockers(style: .landscapeCompact)
                     }
                 } else if hasKicks {
-                    VStack(alignment: .trailing, spacing: 8) {
+                    VStack(alignment: .trailing, spacing: 6) {
                         KickPairButtons(appState: appState, style: .landscapeCompact)
-                        TurnRockerView(appState: appState, style: .landscapeCompact)
+                        stackedDriveRockers(style: .landscapeCompact)
                     }
                 } else {
-                    TurnRockerView(appState: appState, style: .landscapePill)
+                    stackedDriveRockers(style: .landscapePill)
                 }
             }
+        }
+    }
+
+    private func stackedDriveRockers(style: TurnRockerStyle) -> some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            TurnRockerView(appState: appState, style: style)
+            StrafeRockerView(appState: appState, style: style)
         }
     }
 
@@ -460,6 +468,45 @@ struct LandscapeHudOverlay: View {
             .frame(width: 1, height: 14)
     }
 
+    private var vetBookButton: some View {
+        let hasTrip = appState.activeDuckHasHardwareTrips
+        return Button {
+            QuackHaptics.light()
+            appState.stopAllMotion()
+            withAnimation(reduceMotion ? .none : .spring(response: 0.28, dampingFraction: 0.85)) {
+                isSensorsDrawerOpen = false
+                appState.isLandscapeVetbookPresented = true
+            }
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: QuackIcon.vetBook)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(appState.isLandscapeVetbookPresented ? QuackTheme.inkSurface : QuackTheme.creamText)
+                if hasTrip {
+                    Circle()
+                        .fill(QuackTheme.dangerRed)
+                        .frame(width: 8, height: 8)
+                        .overlay(Circle().strokeBorder(QuackTheme.inkSurface, lineWidth: 1.5))
+                        .offset(x: 4, y: -3)
+                }
+            }
+            .frame(width: QuackTheme.minTouchTarget, height: QuackTheme.minTouchTarget)
+            .background {
+                if appState.isLandscapeVetbookPresented {
+                    Circle().fill(QuackTheme.duckOrange)
+                } else {
+                    Circle()
+                        .fill(.ultraThinMaterial)
+                        .overlay(Circle().fill(QuackTheme.glassFill))
+                        .overlay(Circle().strokeBorder(QuackTheme.subtleBorder, lineWidth: 1))
+                }
+            }
+            .contentShape(Circle())
+        }
+        .buttonStyle(.quackTouch)
+        .accessibilityLabel(hasTrip ? "Vet Book, servo alert" : "Vet Book")
+    }
+
     private var sensorsToggleButton: some View {
         Button {
             QuackHaptics.light()
@@ -495,11 +542,12 @@ struct LandscapeHudOverlay: View {
     private var stickSpeedText: String {
         let maxLinear = appState.activeMaxLinearSpeed
         let vx = appState.stickForward * maxLinear
-        let vy = appState.stickStrafeLeft * maxLinear
+        let vy = appState.strafeLeft * maxLinear
+        let vyaw = appState.combinedYawNormalized * LiveRobotSession.maxAngularSpeed
         let speed = hypot(vx, vy)
         if appState.activeDuckPreferences.isCustomSpeedLimit {
-            return String(format: "%.2f / %.2f M/S", speed, maxLinear)
+            return String(format: "%.2f / %.2f M/S · %+.2f RAD/S", speed, maxLinear, vyaw)
         }
-        return String(format: "%.2f M/S", speed)
+        return String(format: "%.2f M/S · %+.2f RAD/S", speed, vyaw)
     }
 }

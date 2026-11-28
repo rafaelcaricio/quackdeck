@@ -26,6 +26,8 @@ targets:
         buildPhase: resources
       - path: LICENSES/WebRTC-BSD-3-Clause.txt
         buildPhase: resources
+      - path: LICENSES/Microduck-3D-Models-CC-BY-NC-SA-4.0.md
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(QUACKDECK_BUNDLE_IDENTIFIER)
@@ -50,6 +52,10 @@ targets:
       - sdk: Security.framework
       - sdk: Metal.framework
       - sdk: MetalKit.framework
+      - sdk: Charts.framework
+      - sdk: CoreMotion.framework
+      - sdk: CoreImage.framework
+      - sdk: SceneKit.framework
 
   QuackDeckTests:
     type: bundle.unit-test

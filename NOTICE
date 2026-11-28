@@ -26,9 +26,13 @@ with Pollen Robotics' Microduck JSON-RPC protocol. QuackDeck's dark cockpit
 palette also draws visual inspiration from Pollen Robotics' microduck-simulator
 (https://huggingface.co/spaces/pollen-robotics/microduck-simulator).
 
-Pollen Robotics' 3D CAD / STL model files in pollen-robotics/microduck_rl
-(separately licensed under CC BY-NC-SA 4.0) and Pollen Robotics logos or brand
-assets are NOT included in QuackDeck.
+QuackDeck also bundles MicroduckReal.scn, an adapted SceneKit 3D scene built
+from Pollen Robotics' Open Microduck 3D CAD/STL model files in
+https://github.com/pollen-robotics/microduck_rl (Copyright Pollen Robotics,
+licensed under CC BY-NC-SA 4.0: https://creativecommons.org/licenses/by-nc-sa/4.0/).
+See LICENSES/Microduck-3D-Models-CC-BY-NC-SA-4.0.md for the summary of
+adaptations and CC BY-NC-SA 4.0 attribution terms. Pollen Robotics logos and
+brand assets are NOT included in QuackDeck.
 
 ================================================================================
 Trademark & Non-Affiliation Notice

@@ -690,10 +690,12 @@ final class CockpitStateTests: XCTestCase {
         XCTAssertFalse(appState.isActionBlockedBySlotGuard(.stopMoving))
 
         // STOP executes immediately even while slotGuardActive == true
-        appState.updateDriveStick(forward: 0.8, strafeLeft: 0.4)
+        appState.updateDriveStick(forward: 0.8, turnLeft: 0.4)
+        appState.updateStrafeRocker(strafeLeft: -0.5)
         await appState.requestAction(.stopMoving)
         XCTAssertEqual(appState.stickForward, 0)
-        XCTAssertEqual(appState.stickStrafeLeft, 0)
+        XCTAssertEqual(appState.stickTurnLeft, 0)
+        XCTAssertEqual(appState.strafeLeft, 0)
 
         // Transitioning into a safety state (U9 Picked Up) clears slot guard immediately
         appState.demoSessionInstance?.simulatePickedUp(true)
@@ -1210,11 +1212,13 @@ final class CockpitStateTests: XCTestCase {
         XCTAssertFalse(unknownResult.accepted)
         XCTAssertNil(appState.activeEmotionName)
 
-        appState.updateDriveStick(forward: 0.7, strafeLeft: 0.3)
+        appState.updateDriveStick(forward: 0.7, turnLeft: 0.3)
+        appState.updateStrafeRocker(strafeLeft: 0.6)
         let curiousResult = await appState.triggerEmotion("curious")
         XCTAssertTrue(curiousResult.accepted)
         XCTAssertEqual(appState.stickForward, 0)
-        XCTAssertEqual(appState.stickStrafeLeft, 0)
+        XCTAssertEqual(appState.stickTurnLeft, 0)
+        XCTAssertEqual(appState.strafeLeft, 0)
         XCTAssertEqual(appState.activeEmotionName, "curious")
 
         let overlapResult = await appState.triggerEmotion("yes")
@@ -1300,14 +1304,16 @@ final class CockpitStateTests: XCTestCase {
         XCTAssertTrue(appState.canTriggerKick(.right))
 
         let resetBefore = appState.inputResetGeneration
-        appState.updateDriveStick(forward: 0.7, strafeLeft: 0.2)
+        appState.updateDriveStick(forward: 0.7, turnLeft: 0.2)
         appState.updateTurnRocker(yawLeft: 1.0)
+        appState.updateStrafeRocker(strafeLeft: -1.0)
 
         let kickResult = await appState.triggerKick(.left)
         XCTAssertTrue(kickResult.accepted)
         XCTAssertGreaterThan(appState.inputResetGeneration, resetBefore)
         XCTAssertEqual(appState.stickForward, 0)
-        XCTAssertEqual(appState.stickStrafeLeft, 0)
+        XCTAssertEqual(appState.stickTurnLeft, 0)
+        XCTAssertEqual(appState.strafeLeft, 0)
         XCTAssertEqual(appState.turnYawLeft, 0)
 
         // Layout projects kick onto walking so STOP/stick/posture stay mounted without jitter
@@ -1318,9 +1324,12 @@ final class CockpitStateTests: XCTestCase {
         XCTAssertTrue(appState.canDrive)
         XCTAssertTrue(appState.canShowStop)
 
-        // Stick/turn inputs are suppressed while kicking
-        appState.updateDriveStick(forward: 0.8, strafeLeft: 0.0)
+        // Stick/rocker inputs are suppressed while kicking
+        appState.updateDriveStick(forward: 0.8, turnLeft: 0.5)
+        appState.updateStrafeRocker(strafeLeft: 1.0)
         XCTAssertEqual(appState.stickForward, 0)
+        XCTAssertEqual(appState.stickTurnLeft, 0)
+        XCTAssertEqual(appState.strafeLeft, 0)
 
         // Overlapping kick or emotion is rejected cleanly while kicking
         let overlapKick = await appState.triggerKick(.right)

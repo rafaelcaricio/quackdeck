@@ -77,10 +77,13 @@ final class LiveRobotSession: RobotSessionTransport {
     private var shutdownFinalizeTask: Task<Void, Never>?
 
     private var sensorsVisible: Bool = false
+    private var vetbookVisible: Bool = false
     private var headImuSubscribedOnSession: Bool = false
     private var hasStartedStreamsForCurrentChannel: Bool = false
     private var streamInitTask: Task<Void, Never>?
     private var healthPollTask: Task<Void, Never>?
+    private var vetbookPollTask: Task<Void, Never>?
+    private var isFetchingVetbook: Bool = false
     private var freshnessWatchdogTask: Task<Void, Never>?
     private var tofTimestampWindow: [Date] = []
     private var lastObservedPolicy: String?
@@ -260,6 +263,110 @@ final class LiveRobotSession: RobotSessionTransport {
                 self.headImuSubscribedOnSession = true
                 _ = try? await self.webRTC.call(method: "head_imu.stream")
             }
+        }
+    }
+
+    func setVetbookVisible(_ visible: Bool) {
+        vetbookVisible = visible
+        if visible {
+            if webRTC.isControlOpen && !telemetry.vetbookUnsupported {
+                startVetbookPollLoop()
+            }
+            if !telemetry.vetbookUnsupported {
+                Task { @MainActor [weak self] in
+                    await self?.refreshVetbook()
+                }
+            }
+        } else {
+            vetbookPollTask?.cancel()
+            vetbookPollTask = nil
+        }
+    }
+
+    func refreshVetbook() async {
+        guard !isFetchingVetbook else { return }
+        guard webRTC.isControlOpen || bleManager.isAuthenticated || (currentIpAddress != nil && currentRobotId != nil && pskHex != nil) else {
+            return
+        }
+        isFetchingVetbook = true
+        defer { isFetchingVetbook = false }
+
+        do {
+            let book: Vetbook
+            if webRTC.isControlOpen {
+                let data = try await webRTC.call(method: "robot.vetbook", timeoutSeconds: 5)
+                book = try JSONDecoder().decode(Vetbook.self, from: data).repaired()
+            } else {
+                let raw = try await callProvisioningRpc(method: "robot.vetbook", timeoutSeconds: 8)
+                book = try decodeJSON(Vetbook.self, from: raw).repaired()
+            }
+            telemetry.vetbook = book
+            telemetry.vetbookFetchedAt = Date()
+            telemetry.vetbookUnsupported = false
+            onStateUpdated?()
+        } catch {
+            if isMethodNotFoundError(error) {
+                telemetry.vetbookUnsupported = true
+                vetbookPollTask?.cancel()
+                vetbookPollTask = nil
+                onStateUpdated?()
+            }
+        }
+    }
+
+    func addVetbookNote(_ text: String) async throws -> IntentResult {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return IntentResult(accepted: false, reason: "Note cannot be empty.")
+        }
+        // `robot.vetbookNote` is permitted on BLE and :9444, and refused on WebRTC control.
+        let raw = try await callProvisioningRpc(
+            method: "robot.vetbookNote",
+            params: ["text": trimmed],
+            timeoutSeconds: 10
+        )
+        let result = try decodeJSON(IntentResult.self, from: raw)
+        if result.accepted {
+            await refreshVetbook()
+        }
+        return result
+    }
+
+    func fetchAccountStatus() async -> AccountStatusResult? {
+        guard bleManager.isAuthenticated || (currentIpAddress != nil && currentRobotId != nil && pskHex != nil) else {
+            return nil
+        }
+        do {
+            let raw = try await callProvisioningRpc(method: "account.status", timeoutSeconds: 6)
+            let status = try decodeJSON(AccountStatusResult.self, from: raw)
+            telemetry.accountStatus = status
+            onStateUpdated?()
+            return status
+        } catch {
+            return nil
+        }
+    }
+
+    func shareVetbook(listed: Bool) async throws -> VetbookShareResult {
+        do {
+            let raw = try await callProvisioningRpc(
+                method: "vetbook.share",
+                params: ["listed": listed],
+                timeoutSeconds: 65
+            )
+            return try decodeJSON(VetbookShareResult.self, from: raw)
+        } catch {
+            if isMethodNotFoundError(error) {
+                throw BleManagerError.rpcError(
+                    code: -32601,
+                    message: "This robot firmware does not run updaterd public sharing. Use Card Studio local image sharing instead."
+                )
+            }
+            if isLanRpcSocketClosedError(error)
+                || error.localizedDescription.lowercased().contains("timed out") {
+                throw BleManagerError.timeout("completing Hugging Face upload — check your robot's dataset page before retrying")
+            }
+            throw error
         }
     }
 
@@ -925,6 +1032,7 @@ final class LiveRobotSession: RobotSessionTransport {
             Task { @MainActor [weak self] in
                 await self?.refreshVolume()
             }
+            await refreshVetbook()
         }
     }
 
@@ -1509,6 +1617,9 @@ final class LiveRobotSession: RobotSessionTransport {
         streamInitTask = nil
         healthPollTask?.cancel()
         healthPollTask = nil
+        vetbookPollTask?.cancel()
+        vetbookPollTask = nil
+        isFetchingVetbook = false
         freshnessWatchdogTask?.cancel()
         freshnessWatchdogTask = nil
         headImuSubscribedOnSession = false
@@ -1784,6 +1895,12 @@ final class LiveRobotSession: RobotSessionTransport {
             guard !Task.isCancelled, self.webRTC.isControlOpen else { return }
             self.startHealthLoop()
             self.startFreshnessWatchdog()
+            if self.vetbookVisible && !self.telemetry.vetbookUnsupported {
+                self.startVetbookPollLoop()
+            }
+            Task { @MainActor [weak self] in
+                await self?.refreshVetbook()
+            }
         }
     }
 
@@ -1837,6 +1954,25 @@ final class LiveRobotSession: RobotSessionTransport {
                 async let healthTask: Void = self.pollHealthOnce()
                 async let policiesTask: Void = self.refreshPolicies()
                 _ = await (healthTask, policiesTask)
+            }
+        }
+    }
+
+    private func startVetbookPollLoop() {
+        vetbookPollTask?.cancel()
+        let generation = connectGeneration
+        vetbookPollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self,
+                      !Task.isCancelled,
+                      self.connectGeneration == generation,
+                      self.vetbookVisible,
+                      self.webRTC.isControlOpen,
+                      !self.telemetry.vetbookUnsupported else {
+                    break
+                }
+                await self.refreshVetbook()
             }
         }
     }
@@ -2062,10 +2198,23 @@ final class LiveRobotSession: RobotSessionTransport {
 
     private func isIdempotentProvisioningRead(_ method: String) -> Bool {
         switch method {
-        case "net.status", "net.scan", "system.info", "robot.health", "robot.volume":
+        case "net.status", "net.scan", "system.info", "robot.health", "robot.volume", "robot.vetbook", "account.status":
             return true
         default:
             return false
+        }
+    }
+
+    private func isMethodNotFoundError(_ error: Error) -> Bool {
+        switch error {
+        case WebRTCSessionError.controlRpcError(let code, let message),
+             BleManagerError.rpcError(let code, let message):
+            if code == -32601 { return true }
+            let lower = message.lowercased()
+            return lower.contains("method not found") || lower.contains("unknown method")
+        default:
+            let lower = error.localizedDescription.lowercased()
+            return lower.contains("method not found") || lower.contains("unknown method")
         }
     }
 

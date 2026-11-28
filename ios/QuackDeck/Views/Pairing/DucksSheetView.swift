@@ -4,6 +4,7 @@ struct DucksSheetView: View {
     let appState: AppState
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var setupTarget: SetupTarget?
     @State private var settingsTarget: DuckSettingsTarget?
     @State private var showWifiSetup: Bool = false
@@ -473,6 +474,25 @@ struct DucksSheetView: View {
             }
             .buttonStyle(.quackRow)
             .disabled(appState.connectingRobotId != nil)
+
+            if appState.hasCachedOrLiveVetbook(for: duck.robotId) {
+                Button {
+                    QuackHaptics.light()
+                    appState.stopBleScan()
+                    appState.isDucksSheetPresented = false
+                    dismiss()
+                    appState.openVetbookForDuck(duck, isLandscape: verticalSizeClass == .compact)
+                } label: {
+                    Image(systemName: QuackIcon.vetBook)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(QuackTheme.duckOrange)
+                        .frame(width: QuackTheme.minTouchTarget, height: QuackTheme.minTouchTarget)
+                        .background(Circle().fill(QuackTheme.duckOrange.opacity(0.14)))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.quackTouch)
+                .accessibilityLabel("Vet Book for \(duck.name)")
+            }
 
             if isCurrent {
                 Button {
